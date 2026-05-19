@@ -3,6 +3,14 @@ import sys
 import json
 import logging
 import cv2
+import os
+from huggingface_hub import login
+
+hf_token = os.getenv("HF_TOKEN")
+if hf_token:
+    login(token=hf_token)
+else:
+    print("HF_TOKEN not found. Skipping Hugging Face login.")
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 sys.path.append(str(PROJECT_ROOT / "src"))
@@ -17,6 +25,7 @@ from cadastrai.detection.tick_detector import (
 )
 from cadastrai.ocr.label_reader import read_tick_labels
 
+GRADIO_URL = "https://a6bbfd8e446cbe1431.gradio.live"
 
 logging.basicConfig(level=logging.INFO, format="%(levelname)s: %(message)s")
 
@@ -76,7 +85,6 @@ def read_labels_for_ticks(image, ticks):
     """
     Read labels using:
     1. Ollama VLM first
-    2. Tesseract fallback
     3. Regular spacing correction
     """
     OLLAMA_MODEL = "llama3.2-vision:11b"
@@ -96,15 +104,16 @@ def read_labels_for_ticks(image, ticks):
             axis=axis_name,
             debug_dir=OUT_OCR_DEBUG,
 
-            # New VLM option
-            use_vlm=True,
-            vlm_first=True,
-            ollama_model=OLLAMA_MODEL,
-            ollama_url=OLLAMA_URL,
+            # Use Colab Qwen instead of local Ollama
+            use_colab_qwen=True,
+            gradio_url=GRADIO_URL,
+            gradio_api_name="/predict",
 
-            # Previous approach kept as fallback
-            use_tesseract=True,
-            use_spacing=True,
+            # Disable local VLM while using Colab
+            use_vlm=False,
+
+            # Keep these off while debugging
+            use_spacing=False,
         )
 
         print(f"{axis_name} OCR/VLM values:", values)
@@ -182,11 +191,11 @@ def main():
 
     debug_files = {}
 
-    debug_files["01_raw_ticks"] = save_tick_debug(
+    debug_files["raw_ticks"] = save_tick_debug(
         image=image,
         ticks=ticks,
         frame_points=frame_result.points,
-        path=OUT_DEBUG / "01_raw_ticks.png",
+        path=OUT_DEBUG / "0raw_ticks.png",
     )
 
     ticks = filter_ticks_before_ocr(
@@ -194,34 +203,13 @@ def main():
         max_ticks_per_axis=8,
     )
 
-    debug_files["02_before_ocr"] = save_tick_debug(
-        image=image,
-        ticks=ticks,
-        frame_points=frame_result.points,
-        path=OUT_DEBUG / "02_before_ocr.png",
-    )
-
-    print("Reading labels from ROI crops with Ollama VLM + Tesseract fallback...")
+    print("Reading labels from ROI crops with Ollama VLM")
     ticks = read_labels_for_ticks(
         image=image,
         ticks=ticks,
     )
 
-    debug_files["03_after_ocr"] = save_tick_debug(
-        image=image,
-        ticks=ticks,
-        frame_points=frame_result.points,
-        path=OUT_DEBUG / "03_after_ocr.png",
-    )
-
     filtered_ticks = filter_ticks_after_ocr(ticks)
-
-    debug_files["04_after_ocr_filtered"] = save_tick_debug(
-        image=image,
-        ticks=filtered_ticks,
-        frame_points=frame_result.points,
-        path=OUT_DEBUG / "04_after_ocr_filtered.png",
-    )
 
     if count_useful_ticks(filtered_ticks) > 0:
         ticks = filtered_ticks
@@ -229,11 +217,11 @@ def main():
         print("No OCR-valid ticks found.")
         print("Keeping raw detected ticks for debugging.")
 
-    debug_files["05_final"] = save_tick_debug(
+    debug_files["final"] = save_tick_debug(
         image=image,
         ticks=ticks,
         frame_points=frame_result.points,
-        path=OUT_DEBUG / "05_final.png",
+        path=OUT_DEBUG / "final.png",
     )
 
     output = {
@@ -264,7 +252,7 @@ def main():
 
     print("Done.")
     print(f"JSON: {json_path}")
-    print(f"Final debug: {debug_files['05_final']}")
+    print(f"Final debug: {debug_files['final']}")
     print(f"OCR debug folder: {OUT_OCR_DEBUG}")
     print(json.dumps(output["quality_check"], indent=4))
 

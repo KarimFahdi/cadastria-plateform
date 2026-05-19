@@ -1,42 +1,23 @@
 import base64
 import json
 import re
+import tempfile
+import os
 import shutil
 import urllib.request
-import urllib.error
 from pathlib import Path
 from typing import List, Optional, Tuple
 
 import cv2
 import numpy as np
-import pytesseract
 
+try:
+    from gradio_client import Client, handle_file
+except ImportError:
+    Client = None
+    handle_file = None
 
 ROI = Tuple[int, int, int, int]
-
-
-# =========================
-# Tesseract setup
-# =========================
-
-def configure_tesseract() -> bool:
-    candidates = [
-        shutil.which("tesseract"),
-        r"C:\Program Files\Tesseract-OCR\tesseract.exe",
-        r"C:\Program Files (x86)\Tesseract-OCR\tesseract.exe",
-        r"C:\Users\hamza\AppData\Local\Programs\Tesseract-OCR\tesseract.exe",
-    ]
-
-    for candidate in candidates:
-        if candidate and Path(candidate).exists():
-            pytesseract.pytesseract.tesseract_cmd = str(candidate)
-            return True
-
-    return False
-
-
-TESSERACT_AVAILABLE = configure_tesseract()
-
 
 # =========================
 # Validation / extraction
@@ -45,17 +26,8 @@ TESSERACT_AVAILABLE = configure_tesseract()
 def _is_valid_coordinate(value: Optional[int]) -> bool:
     if value is None:
         return False
-
     if not isinstance(value, int):
         return False
-
-    if not (10000 <= value <= 999999):
-        return False
-
-    # cadastral grid values are usually clean rounded values
-    if value % 50 != 0:
-        return False
-
     return True
 
 
@@ -163,50 +135,6 @@ def _prepare_crop_for_vlm(
     return crop
 
 
-def _prepare_for_tesseract(crop: np.ndarray, axis: Optional[str]) -> List[np.ndarray]:
-    images = []
-
-    crop = cv2.normalize(crop, None, 0, 255, cv2.NORM_MINMAX)
-
-    crop = cv2.resize(
-        crop,
-        None,
-        fx=4,
-        fy=4,
-        interpolation=cv2.INTER_CUBIC,
-    )
-
-    crop = cv2.copyMakeBorder(
-        crop,
-        30, 30, 40, 40,
-        cv2.BORDER_CONSTANT,
-        value=255,
-    )
-
-    _, th = cv2.threshold(
-        crop,
-        0,
-        255,
-        cv2.THRESH_BINARY + cv2.THRESH_OTSU,
-    )
-
-    if np.mean(th) < 127:
-        th = cv2.bitwise_not(th)
-
-    if axis == "bottom":
-        images.append(th)
-
-    elif axis == "right":
-        images.append(cv2.rotate(th, cv2.ROTATE_90_CLOCKWISE))
-        images.append(cv2.rotate(th, cv2.ROTATE_90_COUNTERCLOCKWISE))
-        images.append(th)
-
-    else:
-        images.append(th)
-
-    return images
-
-
 def _image_to_base64_png(image: np.ndarray) -> str:
     success, buffer = cv2.imencode(".png", image)
 
@@ -239,21 +167,124 @@ def _ollama_is_available(
     except Exception:
         return False
 
+_GRADIO_CLIENT_CACHE = {}
+
+
+def _get_gradio_client(gradio_url: str):
+    if Client is None:
+        raise RuntimeError(
+            "gradio_client is not installed. Run: pip install gradio_client"
+        )
+
+    if gradio_url not in _GRADIO_CLIENT_CACHE:
+        _GRADIO_CLIENT_CACHE[gradio_url] = Client(gradio_url)
+
+    return _GRADIO_CLIENT_CACHE[gradio_url]
+
+
+def _rotations_for_axis(axis: Optional[str]) -> List[Optional[str]]:
+    """
+    Rotation strategy before sending crops to Colab Qwen.
+
+    - right/left: send original crop only
+    - bottom/top: send only 90° rotations, because the crop text is vertical
+    """
+    if axis in ("right", "left"):
+        return [None]
+
+    if axis in ("bottom", "top"):
+        return ["cw", "ccw"]
+
+    return [None]
+
+
+def _read_number_colab_qwen(
+    crop: np.ndarray,
+    axis: Optional[str],
+    gradio_url: str,
+    api_name: str = "/predict",
+    debug_dir: Optional[Path] = None,
+    debug_prefix: str = "crop",
+) -> Optional[int]:
+    """
+    Send prepared crop to the Colab Gradio Qwen API.
+    Return first valid coordinate detected.
+    """
+    client = _get_gradio_client(gradio_url)
+
+    for rotation in _rotations_for_axis(axis):
+        prepared = _prepare_crop_for_vlm(
+            crop=crop,
+            axis=axis,
+            rotation=rotation,
+        )
+
+        rotation_name = "none" if rotation is None else rotation
+
+        if debug_dir is not None:
+            debug_path = debug_dir / f"{debug_prefix}_{rotation_name}_qwen_crop.png"
+            cv2.imwrite(str(debug_path), prepared)
+
+        tmp_path = None
+
+        try:
+            with tempfile.NamedTemporaryFile(
+                suffix=".png",
+                delete=False,
+            ) as tmp:
+                tmp_path = tmp.name
+
+            cv2.imwrite(tmp_path, prepared)
+
+            raw_text = client.predict(
+                handle_file(tmp_path),
+                api_name=api_name,
+            )
+
+            value = _extract_number(raw_text)
+
+            print(
+                f"Colab Qwen axis={axis}, rotation={rotation_name}: "
+                f"raw={raw_text!r}, value={value}"
+            )
+
+            if value is not None:
+                return value
+
+        except Exception as e:
+            print(
+                f"Colab Qwen failed axis={axis}, "
+                f"rotation={rotation_name}: {e}"
+            )
+
+        finally:
+            if tmp_path and os.path.exists(tmp_path):
+                try:
+                    os.remove(tmp_path)
+                except OSError:
+                    pass
+
+    return None
 
 def _read_number_ollama(
     crop: np.ndarray,
     axis: Optional[str],
-    model: str = "llama3.2-vision:11b",
+    model: str = "qwen2.5vl:3b",
     ollama_url: str = "http://localhost:11434",
 ) -> Optional[int]:
+
     prompt = (
-        "Read ONLY the cadastral coordinate number visible in this image. "
-        "Return only digits. No words. No explanation. "
-        "The expected answer is a 5 or 6 digit coordinate value."
+        "This image contains cadastral coordinate labels. "
+        "Read the HORIZONTAL coordinate label next to the horizontal tick line. "
+        "The number may be split into groups, such as '385 100'. "
+        "When digit groups are on the same horizontal baseline, concatenate them into one number. "
+        "Ignore the vertical label, including numbers written vertically. "
+        "Ignore axis lines and map symbols. "
+        "Return ONLY the full horizontal coordinate as digits, no spaces."
     )
 
-    # Try multiple orientations because cadastral axis labels may be rotated.
-    rotations = [None, "cw", "ccw", "180"]
+    rotations = _rotations_for_axis(axis)
+    candidates = []
 
     for rotation in rotations:
         prepared = _prepare_crop_for_vlm(
@@ -269,9 +300,11 @@ def _read_number_ollama(
             "prompt": prompt,
             "images": [image_b64],
             "stream": False,
+            "keep_alive": "0s",
             "options": {
                 "temperature": 0,
-                "num_predict": 20,
+                "num_predict": 30,
+                "num_ctx": 512,
             },
         }
 
@@ -286,44 +319,25 @@ def _read_number_ollama(
             with urllib.request.urlopen(request, timeout=120) as response:
                 data = json.loads(response.read().decode("utf-8"))
 
-            text = data.get("response", "")
-            value = _extract_number(text)
+            raw_text = data.get("response", "")
+            value = _extract_number(raw_text)
+
+            # Print only the cleaned number, not the raw sentence
+            print(f"Ollama value axis={axis}, rotation={rotation}: {value}")
 
             if value is not None:
-                return value
+                candidates.append(value)
 
-        except Exception:
+        except Exception as e:
+            print(f"Ollama failed axis={axis}, rotation={rotation}: {e}")
             continue
 
-    return None
+    value = _extract_number(raw_text)
+    print(f"Ollama value axis={axis}, rotation={rotation}: {value}")
 
+    if value is not None:
+        return value
 
-# =========================
-# Tesseract OCR
-# =========================
-
-def _read_number_tesseract(crop: np.ndarray, axis: Optional[str]) -> Optional[int]:
-    if not TESSERACT_AVAILABLE:
-        return None
-
-    config = (
-        "--oem 1 "
-        "--psm 7 "
-        "-c tessedit_char_whitelist=0123456789"
-    )
-
-    for img in _prepare_for_tesseract(crop, axis):
-        try:
-            text = pytesseract.image_to_string(img, config=config)
-        except Exception:
-            continue
-
-        value = _extract_number(text)
-
-        if value is not None:
-            return value
-
-    return None
 
 
 # =========================
@@ -393,7 +407,9 @@ def read_tick_labels(
     vlm_first: bool = True,
     ollama_model: str = "llama3.2-vision:11b",
     ollama_url: str = "http://localhost:11434",
-    use_tesseract: bool = True,
+    use_colab_qwen: bool = False,
+    gradio_url: Optional[str] = None,
+    gradio_api_name: str = "/predict",
     use_spacing: bool = True,
     **kwargs,
 ) -> List[Optional[int]]:
@@ -416,26 +432,23 @@ def read_tick_labels(
         debug_dir.mkdir(parents=True, exist_ok=True)
 
     for idx, roi in enumerate(rois):
-        crop = _crop_roi(image, roi, pad=80)
-
-        if debug_dir is not None:
-            debug_crop = _prepare_crop_for_vlm(crop, axis)
-            cv2.imwrite(str(debug_dir / f"{axis}_{idx:02d}_vlm_crop.png"), debug_crop)
+        crop = _crop_roi(image, roi, pad=180)
 
         value = None
+        if use_colab_qwen:
+            if not gradio_url:
+                raise ValueError("gradio_url must be provided when use_colab_qwen=True")
 
-        if use_vlm and vlm_first and ollama_ready:
-            value = _read_number_ollama(
+            value = _read_number_colab_qwen(
                 crop=crop,
                 axis=axis,
-                model=ollama_model,
-                ollama_url=ollama_url,
+                gradio_url=gradio_url,
+                api_name=gradio_api_name,
+                debug_dir=debug_dir,
+                debug_prefix=f"{axis}_{idx:02d}",
             )
 
-        if value is None and use_tesseract:
-            value = _read_number_tesseract(crop, axis)
-
-        if value is None and use_vlm and not vlm_first and ollama_ready:
+        elif use_vlm and vlm_first and ollama_ready:
             value = _read_number_ollama(
                 crop=crop,
                 axis=axis,
