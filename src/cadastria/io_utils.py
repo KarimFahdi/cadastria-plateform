@@ -1,5 +1,6 @@
 from pathlib import Path
-import fitz  # PyMuPDF
+# import fitz  # PyMuPDF
+import pymupdf as fitz
 import cv2
 import numpy as np
 

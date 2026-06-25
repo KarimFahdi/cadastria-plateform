@@ -2,6 +2,7 @@
 __pycache__/
 *.pyc
 
+data_md
 data/raw/
 data/DATA CADASTRIA/
 data/processed/

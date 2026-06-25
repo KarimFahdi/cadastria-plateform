@@ -11,7 +11,10 @@ from cadastria.detection.frame_detector import detect_frame
 from cadastria.visualization import draw_detected_frame
 
 
-
+# plan
+# plan
+# plan
+# plan
 INPUT_FILE = PROJECT_ROOT / "data" / "examples" / "plan.pdf"
 
 def safe_name(path: Path) -> str:
