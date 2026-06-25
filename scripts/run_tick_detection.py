@@ -15,17 +15,17 @@ else:
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 sys.path.append(str(PROJECT_ROOT / "src"))
 
-from cadastrai.io_utils import load_image
-from cadastrai.preprocessing import preprocess_image, save_image
-from cadastrai.detection.frame_detector import detect_frame
-from cadastrai.detection.tick_detector import (
+from cadastria.io_utils import load_image
+from cadastria.preprocessing import preprocess_image, save_image
+from cadastria.detection.frame_detector import detect_frame
+from cadastria.detection.tick_detector import (
     detect_axis_ticks,
     visualize_ticks,
     ticks_to_json,
 )
-from cadastrai.ocr.label_reader import read_tick_labels
+from cadastria.ocr.label_reader import read_tick_labels
 
-GRADIO_URL = "https://a6bbfd8e446cbe1431.gradio.live"
+GRADIO_URL = "https://3bb15c83f704a99c29.gradio.live"
 
 logging.basicConfig(level=logging.INFO, format="%(levelname)s: %(message)s")
 
@@ -179,8 +179,8 @@ def main():
     ticks = detect_axis_ticks(
         binary=binary,
         frame_points=frame_result.points,
-        min_peak_height=6,
-        min_spacing=70,
+        min_peak_height=4,
+        min_spacing=60,
     )
 
     # Keep only the useful cadastral coordinate axes

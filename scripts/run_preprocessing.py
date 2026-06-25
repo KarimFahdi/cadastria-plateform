@@ -5,8 +5,8 @@ import sys
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 sys.path.append(str(PROJECT_ROOT / "src"))
 
-from cadastrai.io_utils import load_image
-from cadastrai.preprocessing import (
+from cadastria.io_utils import load_image
+from cadastria.preprocessing import (
     preprocess_image,
     save_image,
     save_debug_figure

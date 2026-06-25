@@ -5,10 +5,10 @@ import json
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 sys.path.append(str(PROJECT_ROOT / "src"))
 
-from cadastrai.io_utils import load_image
-from cadastrai.preprocessing import preprocess_image, save_image
-from cadastrai.detection.frame_detector import detect_frame
-from cadastrai.visualization import draw_detected_frame
+from cadastria.io_utils import load_image
+from cadastria.preprocessing import preprocess_image, save_image
+from cadastria.detection.frame_detector import detect_frame
+from cadastria.visualization import draw_detected_frame
 
 
 
