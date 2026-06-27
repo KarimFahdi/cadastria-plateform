@@ -4,6 +4,7 @@ import json
 import logging
 import cv2
 import os
+import numpy as np
 from huggingface_hub import login
 
 hf_token = os.getenv("HF_TOKEN")
@@ -25,12 +26,21 @@ from cadastria.detection.tick_detector import (
 )
 from cadastria.ocr.label_reader import read_tick_labels
 
-GRADIO_URL = "https://3bb15c83f704a99c29.gradio.live"
+GRADIO_URL = "https://c690181bcbfb86aa9e.gradio.live"
 
 logging.basicConfig(level=logging.INFO, format="%(levelname)s: %(message)s")
 
-
-INPUT_FILE = PROJECT_ROOT / "data" / "examples" / "plan.pdf"
+files = [
+    "plan.pdf",
+    "plan.pdf",
+    "plan.pdf",
+    "plan.pdf",
+    "plan.pdf",
+    "plan.pdf",
+    "plan.pdf",
+    "plan.pdf"
+         ]
+INPUT_FILE = PROJECT_ROOT / "data" / "examples" / files[5]
 
 OUT_IMAGES = PROJECT_ROOT / "outputs" / "images"
 OUT_DEBUG = PROJECT_ROOT / "outputs" / "debug"
@@ -103,15 +113,12 @@ def read_labels_for_ticks(image, ticks):
             positions=positions,
             axis=axis_name,
             debug_dir=OUT_OCR_DEBUG,
-
             # Use Colab Qwen instead of local Ollama
             use_colab_qwen=True,
             gradio_url=GRADIO_URL,
             gradio_api_name="/predict",
-
             # Disable local VLM while using Colab
             use_vlm=False,
-
             # Keep these off while debugging
             use_spacing=False,
         )
@@ -137,19 +144,180 @@ def filter_ticks_after_ocr(ticks):
 
     return filtered
 
+def repair_axis_ocr_values(
+    ticks,
+    allowed_steps=(50, 100),
+    tolerance=2,
+):
+    """
+    Correct OCR outliers using regular coordinate spacing.
+
+    Example:
+    OCR gives [97300, 97350, 385100]
+    If positions are regularly spaced, and the first two imply step=50,
+    the third value is replaced by the expected value.
+
+    Vertical axes:
+        left/right values usually decrease from top to bottom.
+
+    Horizontal axes:
+        bottom/top values usually increase from left to right.
+    """
+    repaired = {}
+
+    for axis_name, tick_list in ticks.items():
+        if len(tick_list) < 3:
+            repaired[axis_name] = tick_list
+            continue
+
+        tick_list = sorted(tick_list, key=lambda tick: tick.position)
+
+        values = [tick.label_value for tick in tick_list]
+        positions = [float(tick.position) for tick in tick_list]
+
+        known = [
+            i for i, value in enumerate(values)
+            if isinstance(value, int)
+        ]
+
+        if len(known) < 2:
+            repaired[axis_name] = tick_list
+            continue
+
+        # horizontal axis: values increase with position
+        # vertical axis: values decrease with position
+        if axis_name in ("left", "right"):
+            direction = -1
+        else:
+            direction = 1
+
+        position_diffs = [
+            positions[i + 1] - positions[i]
+            for i in range(len(positions) - 1)
+            if positions[i + 1] > positions[i]
+        ]
+
+        if not position_diffs:
+            repaired[axis_name] = tick_list
+            continue
+
+        median_pixel_step = float(np.median(position_diffs))
+
+        if median_pixel_step <= 0:
+            repaired[axis_name] = tick_list
+            continue
+
+        best_model = None
+        best_score = -1
+        best_error = float("inf")
+
+        # Try every pair of OCR values as possible correct anchors.
+        for i in known:
+            for j in known:
+                if i == j:
+                    continue
+
+                tick_delta = round(
+                    (positions[j] - positions[i]) / median_pixel_step
+                )
+
+                if tick_delta == 0:
+                    continue
+
+                observed_delta = values[j] - values[i]
+
+                for step in allowed_steps:
+                    expected_delta = direction * tick_delta * step
+                    error = abs(observed_delta - expected_delta)
+
+                    if error > tolerance:
+                        continue
+
+                    score = 0
+                    total_error = 0
+
+                    for k in known:
+                        k_delta = round(
+                            (positions[k] - positions[i]) / median_pixel_step
+                        )
+
+                        predicted = values[i] + direction * k_delta * step
+                        err = abs(values[k] - predicted)
+
+                        if err <= tolerance:
+                            score += 1
+                            total_error += err
+
+                    if score > best_score or (
+                        score == best_score and total_error < best_error
+                    ):
+                        best_score = score
+                        best_error = total_error
+                        best_model = {
+                            "ref_index": i,
+                            "ref_value": values[i],
+                            "step": step,
+                            "direction": direction,
+                            "median_pixel_step": median_pixel_step,
+                        }
+
+        # Need at least 2 consistent OCR values to repair the axis.
+        if best_model is None or best_score < 2:
+            repaired[axis_name] = tick_list
+            continue
+
+        ref_i = best_model["ref_index"]
+        ref_value = best_model["ref_value"]
+        step = best_model["step"]
+        direction = best_model["direction"]
+        median_pixel_step = best_model["median_pixel_step"]
+
+        print(
+            f"{axis_name}: repairing OCR with step={step}, "
+            f"direction={direction}, inliers={best_score}/{len(known)}"
+        )
+
+        for k, tick in enumerate(tick_list):
+            tick_delta = round(
+                (positions[k] - positions[ref_i]) / median_pixel_step
+            )
+
+            predicted = int(ref_value + direction * tick_delta * step)
+
+            current = tick.label_value
+
+            if current is None:
+                tick.label_value = predicted
+                print(f"{axis_name} tick {k}: filled None -> {predicted}")
+                continue
+
+            if isinstance(current, int) and abs(current - predicted) > step:
+                print(
+                    f"{axis_name} tick {k}: corrected "
+                    f"{current} -> {predicted}"
+                )
+                tick.label_value = predicted
+
+        repaired[axis_name] = tick_list
+
+    return repaired
+
 
 def count_ticks(ticks):
     return {axis: len(items) for axis, items in ticks.items()}
 
 
 def count_useful_ticks(ticks):
-    return len(ticks.get("right", [])) + len(ticks.get("bottom", []))
+    return sum(len(items) for items in ticks.values())
 
 
 def main():
     OUT_IMAGES.mkdir(parents=True, exist_ok=True)
     OUT_DEBUG.mkdir(parents=True, exist_ok=True)
     OUT_JSON.mkdir(parents=True, exist_ok=True)
+    if os.path.exists(OUT_OCR_DEBUG):
+        import shutil
+        shutil.rmtree(OUT_OCR_DEBUG)
     OUT_OCR_DEBUG.mkdir(parents=True, exist_ok=True)
 
     rendered_path = OUT_IMAGES / "rendered_page.png"
@@ -183,10 +351,11 @@ def main():
         min_spacing=60,
     )
 
-    # Keep only the useful cadastral coordinate axes
     ticks = {
         "right": ticks.get("right", []),
         "bottom": ticks.get("bottom", []),
+        "left": ticks.get("left", []),
+        "top": ticks.get("top", []),
     }
 
     debug_files = {}
@@ -205,9 +374,15 @@ def main():
 
     print("Reading labels from ROI crops with Ollama VLM")
     ticks = read_labels_for_ticks(
-        image=image,
+        image=cv2.cvtColor(binary, cv2.COLOR_GRAY2BGR),
         ticks=ticks,
     )
+
+    ticks = repair_axis_ocr_values(
+    ticks=ticks,
+    allowed_steps=(10, 20, 50, 100),
+    tolerance=2,
+)
 
     filtered_ticks = filter_ticks_after_ocr(ticks)
 

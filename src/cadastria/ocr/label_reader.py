@@ -26,9 +26,33 @@ ROI = Tuple[int, int, int, int]
 def _is_valid_coordinate(value: Optional[int]) -> bool:
     if value is None:
         return False
+
     if not isinstance(value, int):
         return False
+
+    if value < 10000 or value > 999999:
+        return False
+
+    # Coordinate labels should be multiples of 10.
+    if value % 10 != 0:
+        return False
+
     return True
+
+def _snap_coordinate_to_10(value: int) -> int:
+    """
+    Fix OCR cases where the final 0 is confused with the tick line.
+
+    Example:
+        183006 -> 183000
+        381453 -> 381450
+    """
+    text = str(value)
+
+    if len(text) < 2:
+        return value
+
+    return int(text[:-1] + "0")
 
 
 def _extract_number(text: str) -> Optional[int]:
@@ -48,8 +72,15 @@ def _extract_number(text: str) -> Optional[int]:
 
     for item in candidates:
         value = int(item)
+
         if _is_valid_coordinate(value):
             return value
+
+        snapped = _snap_coordinate_to_10(value)
+
+        if _is_valid_coordinate(snapped):
+            print(f"Snapped OCR coordinate {value} -> {snapped}")
+            return snapped
 
     return None
 

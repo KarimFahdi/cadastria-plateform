@@ -17,6 +17,66 @@ def denoise_image(gray: np.ndarray) -> np.ndarray:
     """
     return cv2.medianBlur(gray, 3)
 
+def remove_black_speckles(
+    binary: np.ndarray,
+    min_area: int = 25,
+    min_width: int = 3,
+    min_height: int = 3
+) -> np.ndarray:
+    """
+    Remove small isolated black dots from a binary image.
+
+    Input:
+    - black ink = 0
+    - white background = 255
+
+    Output:
+    - same format
+    """
+
+    # Make black ink become white foreground
+    ink = 255 - binary
+
+    num_labels, labels, stats, _ = cv2.connectedComponentsWithStats(
+        ink,
+        connectivity=8
+    )
+
+    cleaned_ink = np.zeros_like(ink)
+
+    for i in range(1, num_labels):
+        area = stats[i, cv2.CC_STAT_AREA]
+        width = stats[i, cv2.CC_STAT_WIDTH]
+        height = stats[i, cv2.CC_STAT_HEIGHT]
+
+        # Keep components that are large enough to be text/lines/ticks
+        if area >= min_area or width >= min_width or height >= min_height:
+            cleaned_ink[labels == i] = 255
+
+    # Convert back: black ink = 0, white background = 255
+    cleaned_binary = 255 - cleaned_ink
+
+    return cleaned_binary
+
+def smooth_black_ink(binary: np.ndarray) -> np.ndarray:
+    """
+    Slightly smooth black text/lines without destroying them.
+    """
+
+    ink = 255 - binary
+
+    kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2, 2))
+
+    # Fills tiny holes/gaps and makes digits less jagged
+    ink = cv2.morphologyEx(
+        ink,
+        cv2.MORPH_CLOSE,
+        kernel,
+        iterations=1
+    )
+
+    return 255 - ink
+
 
 def adaptive_binarize(gray: np.ndarray) -> np.ndarray:
     """
@@ -31,8 +91,10 @@ def adaptive_binarize(gray: np.ndarray) -> np.ndarray:
         maxValue=255,
         adaptiveMethod=cv2.ADAPTIVE_THRESH_GAUSSIAN_C,
         thresholdType=cv2.THRESH_BINARY,
-        blockSize=35,
-        C=15
+        # blockSize=35,
+        # C=15
+        blockSize=51,
+        C=10
     )
 
     return binary
@@ -55,16 +117,17 @@ def otsu_binarize(gray: np.ndarray) -> np.ndarray:
 
 def clean_binary(binary: np.ndarray) -> np.ndarray:
     """
-    Remove tiny noise while keeping cadastral lines.
+    Remove isolated black dots and lightly smooth text/lines.
     """
-    kernel = np.ones((2, 2), np.uint8)
 
-    cleaned = cv2.morphologyEx(
+    cleaned = remove_black_speckles(
         binary,
-        cv2.MORPH_OPEN,
-        kernel,
-        iterations=1
+        min_area=25,
+        min_width=4,
+        min_height=4
     )
+
+    cleaned = smooth_black_ink(cleaned)
 
     return cleaned
 
