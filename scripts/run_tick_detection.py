@@ -26,7 +26,7 @@ from cadastria.detection.tick_detector import (
 )
 from cadastria.ocr.label_reader import read_tick_labels
 
-GRADIO_URL = "https://c690181bcbfb86aa9e.gradio.live"
+GRADIO_URL = "https://bd9970b3100154dcd7.gradio.live"
 
 logging.basicConfig(level=logging.INFO, format="%(levelname)s: %(message)s")
 
@@ -40,7 +40,7 @@ files = [
     "plan.pdf",
     "plan.pdf"
          ]
-INPUT_FILE = PROJECT_ROOT / "data" / "examples" / files[5]
+INPUT_FILE = PROJECT_ROOT / "data" / "examples" / files[1]
 
 OUT_IMAGES = PROJECT_ROOT / "outputs" / "images"
 OUT_DEBUG = PROJECT_ROOT / "outputs" / "debug"
@@ -116,7 +116,7 @@ def read_labels_for_ticks(image, ticks):
             # Use Colab Qwen instead of local Ollama
             use_colab_qwen=True,
             gradio_url=GRADIO_URL,
-            gradio_api_name="/predict",
+            gradio_api_name="/read_axis_number",
             # Disable local VLM while using Colab
             use_vlm=False,
             # Keep these off while debugging
@@ -300,8 +300,160 @@ def repair_axis_ocr_values(
 
         repaired[axis_name] = tick_list
 
-    return repaired
+    return repaired   
 
+def keep_regular_ticks(ticks, tol=3):
+    """
+    Keep only ticks that lie on a single evenly-spaced grid.
+
+    Logic:
+    1. Find the dominant spacing = most common pairwise gap (within tol).
+    2. For each tick, try it as an anchor and count how many other ticks
+       fall on anchor + k*spacing (within tol).
+    3. Keep the largest such consistent group; discard everything else.
+    """
+    result = {}
+    for axis_name, tick_list in ticks.items():
+        if len(tick_list) < 3:
+            result[axis_name] = tick_list
+            continue
+
+        tl = sorted(tick_list, key=lambda t: t.position)
+        pos = [float(t.position) for t in tl]
+
+        # 1. dominant spacing = most frequent gap between any two ticks
+        gaps = []
+        for i in range(len(pos)):
+            for j in range(i + 1, len(pos)):
+                gaps.append(pos[j] - pos[i])
+
+        best_spacing = None
+        best_gap_votes = 0
+        for g in gaps:
+            if g < tol:
+                continue
+            votes = sum(1 for other in gaps if abs(other - g) <= tol)
+            if votes > best_gap_votes:
+                best_gap_votes = votes
+                best_spacing = g
+
+        if best_spacing is None:
+            result[axis_name] = tl
+            continue
+
+        # 2. best grid: anchor each tick, keep those on anchor + k*spacing
+        best_group = []
+        for anchor in pos:
+            group = [
+                t for t, p in zip(tl, pos)
+                if abs(round((p - anchor) / best_spacing) * best_spacing
+                       - (p - anchor)) <= tol
+            ]
+            if len(group) > len(best_group):
+                best_group = group
+
+        result[axis_name] = best_group
+    return result
+
+def drop_incoherent_axes(
+    ticks,
+    tol=2,
+    min_inliers=2,
+    allowed_steps=(10, 20, 50, 100, 200, 500, 1000),
+    max_grid_gap=10,
+):
+    """
+    Minimal number-only filter.
+
+    Keeps an axis only if the OCR numbers can form a plausible cadastral
+    arithmetic progression such as:
+
+        95800, 95820, 95840
+        385180, 385200, 385220
+
+    It removes hallucinated values that do not fit the sequence.
+    """
+
+    kept = {}
+
+    for axis_name, tick_list in ticks.items():
+
+        # Keep only ticks with integer OCR values
+        valid_ticks = [
+            t for t in tick_list
+            if isinstance(t.label_value, int)
+        ]
+
+        if len(valid_ticks) < min_inliers:
+            print(f"{axis_name}: dropped, not enough OCR numbers")
+            kept[axis_name] = []
+            continue
+
+        # Important: remove duplicated values before computing progression
+        nums = sorted(set(t.label_value for t in valid_ticks))
+
+        if len(nums) < min_inliers:
+            print(f"{axis_name}: dropped, only duplicated OCR values {nums}")
+            kept[axis_name] = []
+            continue
+
+        best_step = None
+        best_inlier_values = set()
+
+        for anchor in nums:
+            for step in allowed_steps:
+                inliers = set()
+
+                for n in nums:
+                    delta = n - anchor
+                    k = round(delta / step)
+                    error = abs(delta - k * step)
+
+                    # max_grid_gap avoids accepting impossible gaps like
+                    # 95800 and 385200 on the same axis
+                    if error <= tol and abs(k) <= max_grid_gap:
+                        inliers.add(n)
+
+                if len(inliers) > len(best_inlier_values):
+                    best_inlier_values = inliers
+                    best_step = step
+
+        if len(best_inlier_values) < min_inliers:
+            print(
+                f"{axis_name}: dropped, no coherent number sequence. "
+                f"values={nums}"
+            )
+            kept[axis_name] = []
+            continue
+
+        print(
+            f"{axis_name}: kept with step={best_step}, "
+            f"inliers={sorted(best_inlier_values)}"
+        )
+
+        # Keep only ticks whose OCR value belongs to the best sequence
+        filtered = [
+            t for t in valid_ticks
+            if t.label_value in best_inlier_values
+        ]
+
+        # Minimal duplicate handling:
+        # same coordinate value should appear only once on the same axis.
+        # Since we are not using positions, keep the strongest tick.
+        unique = {}
+
+        for t in filtered:
+            v = t.label_value
+
+            if v not in unique:
+                unique[v] = t
+            else:
+                if t.strength > unique[v].strength:
+                    unique[v] = t
+
+        kept[axis_name] = list(unique.values())
+
+    return kept
 
 def count_ticks(ticks):
     return {axis: len(items) for axis, items in ticks.items()}
@@ -378,11 +530,21 @@ def main():
         ticks=ticks,
     )
 
-    ticks = repair_axis_ocr_values(
-    ticks=ticks,
-    allowed_steps=(10, 20, 50, 100),
-    tolerance=2,
-)
+    # ticks = repair_axis_ocr_values(
+    #     ticks=ticks,
+    #     allowed_steps=(10, 20, 50, 100),
+    #     tolerance=2,
+    # )
+    
+    ticks = drop_incoherent_axes(
+        ticks=ticks,
+        tol=2,
+        min_inliers=2,
+        allowed_steps=(10, 20, 50, 100, 200, 500, 1000),
+        max_grid_gap=10,
+    )
+
+    ticks = keep_regular_ticks(ticks, tol=5)
 
     filtered_ticks = filter_ticks_after_ocr(ticks)
 
