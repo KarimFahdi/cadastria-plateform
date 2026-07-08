@@ -25,8 +25,9 @@ from cadastria.detection.tick_detector import (
     ticks_to_json,
 )
 from cadastria.ocr.label_reader import read_tick_labels
+from cadastria.control_points import select_control_points, visualize_control_points
 
-GRADIO_URL = "https://bd9970b3100154dcd7.gradio.live"
+GRADIO_URL = "https://3ae96dd47f839cddf7.gradio.live"
 
 logging.basicConfig(level=logging.INFO, format="%(levelname)s: %(message)s")
 
@@ -40,7 +41,7 @@ files = [
     "plan.pdf",
     "plan.pdf"
          ]
-INPUT_FILE = PROJECT_ROOT / "data" / "examples" / files[1]
+INPUT_FILE = PROJECT_ROOT / "data" / "examples" / files[0]
 
 OUT_IMAGES = PROJECT_ROOT / "outputs" / "images"
 OUT_DEBUG = PROJECT_ROOT / "outputs" / "debug"
@@ -561,6 +562,21 @@ def main():
         path=OUT_DEBUG / "final.png",
     )
 
+    control_points = select_control_points(
+        ticks=ticks,
+        frame_points=frame_result.points,
+        min_points=3,
+        max_points=4,
+    )
+    debug_files["control_points"] = visualize_control_points(
+        image=image,
+        control_points_result=control_points,
+        path=OUT_DEBUG / "control_points.png",
+        ticks=ticks,
+        frame_points=frame_result.points,
+        show_labels=True,
+    )
+
     output = {
         "input": str(INPUT_FILE),
         "frame": {
@@ -571,6 +587,7 @@ def main():
             "bounding_box": frame_result.bounding_box,
         },
         "ticks": ticks_to_json(ticks),
+        "control_points": control_points,
         "debug_files": debug_files,
         "ocr_debug_dir": str(OUT_OCR_DEBUG),
         "quality_check": {
