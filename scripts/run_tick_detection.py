@@ -6,12 +6,11 @@ import cv2
 import os
 import numpy as np
 from huggingface_hub import login
+from dotenv import load_dotenv
+load_dotenv()
 
-hf_token = os.getenv("HF_TOKEN")
-if hf_token:
-    login(token=hf_token)
-else:
-    print("HF_TOKEN not found. Skipping Hugging Face login.")
+GRADIO_URL = os.getenv("GRADIO_URL", "")
+
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 sys.path.append(str(PROJECT_ROOT / "src"))
@@ -26,8 +25,8 @@ from cadastria.detection.tick_detector import (
 )
 from cadastria.ocr.label_reader import read_tick_labels
 from cadastria.control_points import select_control_points, visualize_control_points
+from cadastria.export import export_results
 
-GRADIO_URL = "https://3ae96dd47f839cddf7.gradio.live"
 
 logging.basicConfig(level=logging.INFO, format="%(levelname)s: %(message)s")
 
@@ -47,6 +46,7 @@ OUT_IMAGES = PROJECT_ROOT / "outputs" / "images"
 OUT_DEBUG = PROJECT_ROOT / "outputs" / "debug"
 OUT_JSON = PROJECT_ROOT / "outputs" / "json"
 OUT_OCR_DEBUG = PROJECT_ROOT / "outputs" / "ocr_debug"
+OUT_GEO = PROJECT_ROOT / "outputs" / "geo"
 
 
 def save_tick_debug(image, ticks, frame_points, path):
@@ -577,6 +577,17 @@ def main():
         show_labels=True,
     )
 
+    export = export_results(
+        image=image,
+        control_points_result=control_points,
+        geojson_path=OUT_GEO / "croisillons_gcp.geojson",
+        tiff_path=OUT_GEO / "plan_georef.tif",
+        epsg=26191,
+        source_file=INPUT_FILE.name,
+    )
+
+    print("Export:", json.dumps(export, indent=4))
+
     output = {
         "input": str(INPUT_FILE),
         "frame": {
@@ -590,6 +601,7 @@ def main():
         "control_points": control_points,
         "debug_files": debug_files,
         "ocr_debug_dir": str(OUT_OCR_DEBUG),
+        "export": export,
         "quality_check": {
             "tick_counts": count_ticks(ticks),
             "useful_ticks": count_useful_ticks(ticks),
