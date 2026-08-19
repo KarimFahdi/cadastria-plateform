@@ -1,51 +1,21 @@
 from pathlib import Path
-import sys
+import sys, argparse
 
-# Allow Python to find the src/ package
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 sys.path.append(str(PROJECT_ROOT / "src"))
 
-from cadastria.io_utils import load_image
-from cadastria.preprocessing import (
-    preprocess_image,
-    save_image,
-    save_debug_figure
-)
+from cadastria.runners.preprocessing_runner import run_preprocessing
 
 
 def main():
-    input_path = PROJECT_ROOT / "data" / "examples" / "plan.pdf"
-
-    rendered_path = PROJECT_ROOT / "outputs" / "images" / "rendered_page.png"
-    binary_path = PROJECT_ROOT / "outputs" / "images" / "binary_clean.png"
-    debug_path = PROJECT_ROOT / "outputs" / "debug" / "preprocessing_debug.png"
-
-    print(f"Loading input: {input_path}")
-
-    image = load_image(
-        input_path=str(input_path),
-        output_path=str(rendered_path),
-        dpi=300
-    )
-
-    print("Running preprocessing...")
-
-    results = preprocess_image(image)
-
-    save_image(results["cleaned"], str(binary_path))
-
-    save_debug_figure(
-        original=image,
-        gray=results["gray"],
-        binary=results["binary"],
-        cleaned=results["cleaned"],
-        output_path=str(debug_path)
-    )
-
-    print("Done.")
-    print(f"Rendered image saved to: {rendered_path}")
-    print(f"Binary image saved to:   {binary_path}")
-    print(f"Debug image saved to:    {debug_path}")
+    ap = argparse.ArgumentParser()
+    ap.add_argument("pdf", nargs="?",
+                    default=str(PROJECT_ROOT / "data/examples/plan.pdf"))
+    ap.add_argument("--out", default=str(PROJECT_ROOT / "outputs"))
+    ap.add_argument("--dpi", type=int, default=300)
+    args = ap.parse_args()
+    out = run_preprocessing(args.pdf, args.out, dpi=args.dpi)
+    print("Artifacts:", out["artifacts"])
 
 
 if __name__ == "__main__":
