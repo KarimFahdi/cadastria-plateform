@@ -15,6 +15,8 @@ const state = {
   solution: null,    // dernier calcul de calage
   autoTried: false,  // le calage automatique a déjà été lancé pour ce plan
   autoDone: false,   // le résultat affiché vient du calage automatique
+  look: 'lines',     // affichage du plan sur la carte : 'lines' (traits seuls) ou 'full' (feuille entière)
+  opacity: 90,       // opacité du plan sur la carte, en pourcentage
   zoneSwitched: false, // la zone a déjà été changée automatiquement pour ce plan
   zoneNote: null,    // explication affichée après un changement automatique de zone
   loaded: false,     // les valeurs ont été initialisées depuis l'analyse
@@ -283,18 +285,14 @@ async function pollJob() {
     renderHome(`L'analyse de « ${job.name} » a échoué : ${job.error}`);
     return;
   }
+  loadInputs(job);
+
   if (job.status === 'done') {
     renderResult();
     return;
   }
 
   // status === 'review'
-  if (!state.loaded) {
-    state.loaded = true;
-    for (const tick of job.analysis.ticks) state.values[tick.id] = tick.value;
-    state.solution = job.analysis.proposal;
-    state.mode = job.analysis.frame.found ? 'ticks' : 'points';
-  }
   if (job.analysis.auto && !state.autoTried && !job.georef_error && !job.result) {
     state.autoTried = true;
     state.autoDone = true;
@@ -303,6 +301,27 @@ async function pollJob() {
   }
   state.autoDone = false;
   renderReview();
+}
+
+/* Remplit une fois l'écran de vérification : nombres lus par l'analyse, puis,
+   si le plan a déjà été géoréférencé, ce qui avait été saisi à ce moment-là.
+   Fait aussi pour un plan rouvert directement sur son résultat. */
+function loadInputs(job) {
+  if (state.loaded || !job.analysis) return;
+  state.loaded = true;
+
+  for (const tick of job.analysis.ticks) state.values[tick.id] = tick.value;
+  state.solution = job.analysis.proposal;
+  state.mode = job.analysis.frame.found ? 'ticks' : 'points';
+
+  const inputs = job.inputs;
+  if (inputs && inputs.points && inputs.points.length) {
+    state.mode = 'points';
+    state.points = inputs.points.map((p) => ({ x: p.x, y: p.y, X: String(p.X), Y: String(p.Y) }));
+  } else if (inputs && inputs.values) {
+    Object.assign(state.values, inputs.values);
+  }
+  if (job.result) state.solution = job.result.solution;
 }
 
 function renderProgress() {
@@ -443,7 +462,12 @@ function renderReview() {
 
   renderModeBody();
   updateReviewStatus();
-  requestAnimationFrame(() => state.viewer.fit());
+  // Recalcule le calage à partir de ce qui est affiché, pour que les états des
+  // graduations correspondent toujours aux nombres visibles.
+  scheduleCheck(0);
+  // L'écran peut avoir changé avant que le navigateur ne redessine (onglet masqué).
+  const viewer = state.viewer;
+  requestAnimationFrame(() => { if (state.viewer === viewer) viewer.fit(); });
 }
 
 function zoneField(onChange) {
@@ -792,16 +816,33 @@ function renderResult() {
   state.epsg = result.epsg;
 
   const mapNode = el('div', { id: 'map' });
-  const opacity = el('input', { type: 'range', min: '0', max: '100', value: '90' });
+  const opacity = el('input', { type: 'range', min: '0', max: '100', value: String(state.opacity) });
   const light = el('input', { type: 'checkbox' });
   const basePlan = el('input', { type: 'radio', name: 'base', checked: true });
   const baseSat = el('input', { type: 'radio', name: 'base' });
+
+  // Deux façons de voir le plan : ses traits seuls (papier transparent) ou la
+  // feuille telle qu'elle a été scannée, papier blanc compris.
+  // Pour un plan géoréférencé avant l'ajout de cet affichage, le fichier
+  // n'existe pas encore : le serveur le fabrique à la première demande.
+  const fullName = result.files.overlay_full || `overlay_full_epsg${result.epsg}.png`;
+  const showFull = state.look === 'full';
+  const lookLines = el('input', { type: 'radio', name: 'look', checked: !showFull });
+  const lookFull = el('input', { type: 'radio', name: 'look', checked: showFull });
+  const lookNote = el('span', { class: 'muted small' });
+  light.disabled = showFull;
 
   const bar = el('div', { class: 'map-bar' },
     el('label', {}, basePlan, 'Fond plan'),
     el('label', {}, baseSat, 'Fond satellite'),
     el('label', {}, 'Opacité du plan', opacity),
     el('label', {}, light, 'Encre claire'),
+    el('span', { class: 'map-group' },
+      el('span', { class: 'muted' }, 'Plan cadastral :'),
+      el('label', {}, lookLines, 'Traits seuls'),
+      el('label', {}, lookFull, 'Plan complet, noir et blanc'),
+      lookNote,
+    ),
   );
 
   const side = el('div', { class: 'side' });
@@ -822,14 +863,43 @@ function renderResult() {
       'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
       { maxZoom: 22, maxNativeZoom: 18, attribution: 'Imagerie © Esri' });
     plan.addTo(map);
-    const layer = L.imageOverlay(fileUrl(result.files.overlay), bounds, { opacity: 0.9, interactive: false }).addTo(map);
+    const layer = L.imageOverlay(
+      fileUrl(showFull ? fullName : result.files.overlay),
+      bounds, { opacity: state.opacity / 100, interactive: false }).addTo(map);
+    if (showFull && !result.files.overlay_full) lookNote.textContent = 'préparation…';
     L.rectangle(bounds, { color: '#dc2626', weight: 1, fill: false, dashArray: '4 4' }).addTo(map);
     L.control.scale({ imperial: false }).addTo(map);
     map.fitBounds(bounds, { padding: [30, 30] });
     state.map = map;
 
-    opacity.addEventListener('input', () => layer.setOpacity(opacity.value / 100));
+    opacity.addEventListener('input', () => {
+      state.opacity = Number(opacity.value);
+      layer.setOpacity(state.opacity / 100);
+    });
     light.addEventListener('change', () => layer.getElement().classList.toggle('ink-light', light.checked));
+
+    const applyLook = () => {
+      const full = lookFull.checked;
+      state.look = full ? 'full' : 'lines';
+      lookNote.textContent = full && !result.files.overlay_full ? 'préparation…' : '';
+      layer.setUrl(fileUrl(full ? fullName : result.files.overlay));
+      // « Encre claire » inverse les couleurs : sans objet quand le papier est affiché.
+      light.disabled = full;
+      layer.getElement().classList.toggle('ink-light', !full && light.checked);
+    };
+    lookLines.addEventListener('change', applyLook);
+    lookFull.addEventListener('change', applyLook);
+
+    layer.on('load', () => {
+      if (lookFull.checked) result.files.overlay_full = fullName;
+      lookNote.textContent = '';
+    });
+    layer.on('error', () => {
+      if (!lookFull.checked) return;
+      lookLines.checked = true;
+      applyLook();
+      lookNote.textContent = 'Plan complet indisponible pour ce plan.';
+    });
     basePlan.addEventListener('change', () => { map.removeLayer(satellite); plan.addTo(map); });
     baseSat.addEventListener('change', () => { map.removeLayer(plan); satellite.addTo(map); });
   }
@@ -975,6 +1045,11 @@ window.addEventListener('dragover', (event) => event.preventDefault());
 window.addEventListener('drop', (event) => event.preventDefault());
 window.addEventListener('resize', () => { if (state.viewer && !state.map) state.viewer.fit(); });
 document.getElementById('home-link').addEventListener('click', (event) => { event.preventDefault(); renderHome(); });
+// Un lien vers un plan (#identifiant) ouvert dans une page déjà chargée.
+window.addEventListener('hashchange', () => {
+  const id = location.hash.slice(1);
+  if (/^[0-9a-f]{12}$/.test(id) && (!state.job || state.job.id !== id)) resumeJob(id);
+});
 
 refreshStatus().then(() => {
   const id = location.hash.slice(1);

@@ -29,7 +29,14 @@ from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
 
 from cadastria.georef_export import DEFAULT_EPSG, ZONES
-from cadastria.webapp.engine import analyze_plan, georeference_plan, safe_stem, solve
+from cadastria.webapp.engine import (
+    analyze_plan,
+    ensure_full_overlay,
+    full_overlay_name,
+    georeference_plan,
+    safe_stem,
+    solve,
+)
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 MAX_UPLOAD_BYTES = 200 * 1024 * 1024
@@ -86,7 +93,8 @@ class Platform:
 
     # -- jobs kept across restarts -------------------------------------------
 
-    SAVED_KEYS = ("id", "name", "status", "stage", "error", "analysis", "result", "georef_error", "created")
+    SAVED_KEYS = ("id", "name", "status", "stage", "error", "analysis", "result", "georef_error", "inputs",
+                  "created")
 
     def _save(self, job: dict):
         """Write the job next to its files so it survives a server restart."""
@@ -176,6 +184,7 @@ class Platform:
             "analysis": None,
             "result": None,
             "georef_error": None,
+            "inputs": None,
             "source": stored,
             "dir": job_dir,
             "created": time.time(),
@@ -200,7 +209,10 @@ class Platform:
 
     def public(self, job: dict) -> dict:
         with self.state_lock:
-            return {key: job[key] for key in ("id", "name", "status", "stage", "error", "analysis", "result", "georef_error")}
+            return {
+                key: job.get(key)
+                for key in ("id", "name", "status", "stage", "error", "analysis", "result", "georef_error", "inputs")
+            }
 
     def _run_analysis(self, job: dict):
         with self.compute_lock:
@@ -220,8 +232,32 @@ class Platform:
                 traceback.print_exc()
                 self._set(job, status="error", stage=None, error=f"{type(exc).__name__}: {exc}")
 
+    def full_overlay(self, job: dict, name: str) -> bool:
+        """
+        Build the paper-kept overlay of a plan georeferenced before that
+        picture existed. Returns False when ``name`` is not that file.
+        """
+        result = job.get("result")
+        if not result or name != full_overlay_name(result["epsg"]):
+            return False
+
+        with self.compute_lock:
+            ensure_full_overlay(job["source"], job["dir"], result)
+
+        with self.state_lock:
+            result["files"]["overlay_full"] = name
+        self._save(job)
+        return True
+
     def start_georef(self, job: dict, payload: dict):
-        self._set(job, status="georeferencing", stage="queued", georef_error=None)
+        # What the user submitted (corrected numbers or clicked points) is kept
+        # with the job, so reopening the plan later shows the same thing.
+        inputs = {
+            "values": _clean_values(payload.get("values")),
+            "points": _clean_points(payload.get("points")),
+            "epsg": int(payload.get("epsg") or DEFAULT_EPSG),
+        }
+        self._set(job, status="georeferencing", stage="queued", georef_error=None, inputs=inputs)
         threading.Thread(target=self._run_georef, args=(job, payload), daemon=True).start()
 
     def _run_georef(self, job: dict, payload: dict):
@@ -364,6 +400,14 @@ class Handler(BaseHTTPRequestHandler):
             name = match.group(2)
             if job is None or not SAFE_NAME.match(name):
                 return self._error(404, "Fichier introuvable.")
+
+            if not (job["dir"] / name).is_file() and name.startswith("overlay_full_"):
+                try:
+                    self.platform.full_overlay(job, name)
+                except Exception as exc:
+                    traceback.print_exc()
+                    return self._error(500, f"{type(exc).__name__}: {exc}")
+
             return self._file(job["dir"] / name, download="download" in query)
 
         return self._error(404, "Adresse inconnue.")

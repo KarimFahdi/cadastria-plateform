@@ -209,6 +209,8 @@ h2:first-child { margin-top: 0; }
 }
 .map-bar label { display: flex; align-items: center; gap: 6px; }
 .map-bar input[type=range] { width: 130px; }
+.map-group { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; padding-left: 14px; border-left: 1px solid var(--line); }
+.map-bar label:has(input:disabled) { color: var(--muted); }
 .leaflet-container img.ink-light { filter: invert(1); }
 
 .facts { width: 100%; border-collapse: collapse; font-size: 14px; }

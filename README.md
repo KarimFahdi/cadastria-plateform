@@ -19,7 +19,7 @@ Dépendances : celles de `requirements.txt`. La page web n'ajoute aucun paquet (
 1. **Analyse** : rendu de la page, détection du cadre et des graduations, lecture des nombres par PaddleOCR (local, gratuit).
 2. **Calage** : une droite par axe à travers toutes les graduations lues. Un nombre mal lu ressort comme un écart et est écarté ; si le calage est sûr, il est lancé tout seul, sinon l'écran de vérification s'ouvre.
 3. **Vérification** : chaque graduation est montrée avec son extrait du plan et son nombre, modifiable. Si le cadre ou les graduations ne sont pas trouvés, on place des points à la main sur le plan et on saisit leurs coordonnées.
-4. **Résultat** : le plan superposé à la carte, le lieu trouvé (pour repérer une mauvaise zone Lambert), et les téléchargements.
+4. **Résultat** : le plan superposé à la carte, le lieu trouvé (pour repérer une mauvaise zone Lambert), et les téléchargements. Sur la carte, le plan s'affiche au choix en traits seuls (papier transparent) ou en entier, noir et blanc comme sur la feuille ; un curseur règle son opacité dans les deux cas.
 
 ### Fichiers produits
 
@@ -27,7 +27,8 @@ Dans `outputs/platform/<identifiant>/` :
 
 - `<nom>_georef_epsg<code>.tif` : plan redressé, nord en haut, dans la zone Lambert choisie ;
 - `<nom>_points_calage_epsg<code>.geojson` : points de calage, au même format que l'export existant ;
-- `overlay_epsg<code>.png` : image transparente affichée sur la carte.
+- `overlay_epsg<code>.png` : traits du plan sur fond transparent, affichés sur la carte ;
+- `overlay_full_epsg<code>.png` : la feuille entière avec son papier blanc, pour l'affichage « plan complet ».
 
 ### Zones Lambert
 

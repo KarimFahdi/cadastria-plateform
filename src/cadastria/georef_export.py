@@ -161,10 +161,15 @@ def write_geotiff(path, raster: np.ndarray, transform: Affine, epsg: int) -> str
     return str(path)
 
 
-def write_web_overlay(path, raster: np.ndarray, mask: np.ndarray, transform: Affine, epsg: int) -> dict:
+def write_web_overlay(path, raster: np.ndarray, mask: np.ndarray, transform: Affine, epsg: int,
+                      keep_paper: bool = False) -> dict:
     """
-    Reproject a north-up raster to Web Mercator and save it as a PNG whose
-    paper is transparent, ready to be laid over a web map.
+    Reproject a north-up raster to Web Mercator and save it as a PNG ready to
+    be laid over a web map.
+
+    keep_paper : False makes the paper transparent so only the ink shows;
+                 True keeps the sheet as scanned (white paper, black ink) and
+                 leaves transparency to the map's opacity setting.
 
     Returns the geographic bounds {"south", "west", "north", "east"}.
     """
@@ -185,10 +190,14 @@ def write_web_overlay(path, raster: np.ndarray, mask: np.ndarray, transform: Aff
         src_crs, dst_crs, width, height, left, bottom, right, top
     )
 
-    # Ink is opaque, paper fades out.
-    gray = cv2.cvtColor(raster, cv2.COLOR_BGR2GRAY).astype(np.int16)
-    alpha = np.clip((250 - gray) * 4, 0, 255).astype(np.uint8)
-    alpha[mask == 0] = 0
+    if keep_paper:
+        # The whole sheet stays visible; only what lies outside the page is clear.
+        alpha = mask.copy()
+    else:
+        # Ink is opaque, paper fades out.
+        gray = cv2.cvtColor(raster, cv2.COLOR_BGR2GRAY).astype(np.int16)
+        alpha = np.clip((250 - gray) * 4, 0, 255).astype(np.uint8)
+        alpha[mask == 0] = 0
 
     layers = [raster[:, :, 2], raster[:, :, 1], raster[:, :, 0], alpha]  # R, G, B, A
     warped = np.zeros((4, dst_height, dst_width), dtype=np.uint8)

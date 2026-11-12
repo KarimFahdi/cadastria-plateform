@@ -183,6 +183,30 @@ def analyze_plan(source_path, job_dir, reader=None, progress=_noop, dpi: int = 3
     return analysis
 
 
+def full_overlay_name(epsg: int) -> str:
+    """File name of the map overlay that keeps the paper of the sheet."""
+    return f"overlay_full_epsg{epsg}.png"
+
+
+def ensure_full_overlay(source_path, job_dir, result: dict, dpi: int = 300) -> str:
+    """
+    Make sure the paper-kept overlay of a georeferenced plan exists.
+
+    Plans georeferenced before that picture was produced only have the
+    ink-only overlay; this rebuilds the missing one from the stored solution.
+    Returns the file name.
+    """
+    name = full_overlay_name(result["epsg"])
+    target = Path(job_dir) / name
+
+    if not target.is_file():
+        image = load_page(source_path, dpi=dpi)
+        small, small_mask, small_transform = rectify(image, result["solution"]["pixel_to_world"], max_side=OVERLAY_SIDE)
+        write_web_overlay(target, small, small_mask, small_transform, result["epsg"], keep_paper=True)
+
+    return name
+
+
 # ---------------------------------------------------------------------------
 # Step 2: georeferencing
 # ---------------------------------------------------------------------------
@@ -252,6 +276,10 @@ def georeference_plan(source_path, job_dir, analysis: dict, values: dict | None 
     overlay_name = f"overlay_epsg{epsg}.png"
     bounds = write_web_overlay(job_dir / overlay_name, small, small_mask, small_transform, epsg)
 
+    # Same picture with its paper kept, for viewing the sheet as scanned.
+    overlay_full_name = full_overlay_name(epsg)
+    write_web_overlay(job_dir / overlay_full_name, small, small_mask, small_transform, epsg, keep_paper=True)
+
     progress("points")
     control = control_points_from_solution(solution, ticks=ticks, points=points)
     gcp_name = f"{stem}_points_calage_epsg{epsg}.geojson"
@@ -280,7 +308,8 @@ def georeference_plan(source_path, job_dir, analysis: dict, values: dict | None 
         "centre": {"x": round(float(centre_x), 2), "y": round(float(centre_y), 2), **zones[str(epsg)]},
         "zones": zones,
         "bounds": bounds,
-        "files": {"geotiff": geotiff_name, "overlay": overlay_name, "points": gcp_name},
+        "files": {"geotiff": geotiff_name, "overlay": overlay_name, "overlay_full": overlay_full_name,
+                  "points": gcp_name},
         "raster": {"width": raster_size[0], "height": raster_size[1],
                    "pixel_size_m": round(float(transform.a), 6)},
         "control_points": control["points"],
