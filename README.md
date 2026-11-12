@@ -47,4 +47,4 @@ La carte, les fonds de plan et la recherche du lieu demandent une connexion inte
 
 ## Pipeline en ligne de commande
 
-`scripts/run_pipeline.py` lance l'ancien enchaînement (lecture des nombres par un serveur Qwen sur Colab, adresse dans `GRADIO_URL`).
+`python scripts/run_pipeline.py chemin/du/plan.pdf` lance l'ancien enchaînement (lecture des nombres par un serveur Qwen sur Colab, adresse dans `GRADIO_URL`).

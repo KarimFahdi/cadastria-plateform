@@ -12,8 +12,7 @@ from cadastria.runners.tick_runner import run_tick_detection
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("pdf", nargs="?",
-                    default=str(PROJECT_ROOT / "data/examples/plan.pdf"))
+    ap.add_argument("pdf", help="Path of the plan to process (PDF or image).")
     ap.add_argument("--out", default=str(PROJECT_ROOT / "outputs"))
     ap.add_argument("--gradio-url", default=os.getenv("GRADIO_URL"))
     ap.add_argument("--dpi", type=int, default=300)
