@@ -12,6 +12,8 @@ python scripts/run_platform.py
 
 Puis ouvrir http://127.0.0.1:8000 dans le navigateur. Options : `--port 8080` pour changer de port, `--no-reader` pour démarrer sans la lecture automatique des nombres (saisie à la main).
 
+Les plans cadastraux sont des données confidentielles : aucun n'est versionné. Les plans déposés et leurs résultats restent dans `outputs/`, ignoré par git, comme `data/examples/`.
+
 Dépendances : celles de `requirements.txt`. La page web n'ajoute aucun paquet (serveur écrit avec la bibliothèque standard de Python). Au premier lancement, PaddleOCR télécharge ses deux modèles légers (PP-OCRv5 mobile, quelques dizaines de Mo) dans `~/.paddlex`.
 
 ### Ce que fait la plateforme

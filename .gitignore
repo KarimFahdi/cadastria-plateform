@@ -10,3 +10,5 @@ outputs/
 
 .env
 .ipynb_checkpoints/
+# Cadastral plans are confidential: never committed.
+data/examples/

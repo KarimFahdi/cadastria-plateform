@@ -103,9 +103,7 @@ h2:first-child { margin-top: 0; }
 .drop strong { display: block; font-size: 18px; margin-bottom: 6px; }
 .drop svg { color: var(--brand); margin-bottom: 10px; }
 
-.examples { margin-top: 26px; }
-.examples-list { display: flex; flex-wrap: wrap; gap: 8px; }
-.examples-list .btn { font-size: 13px; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.recent { margin-top: 26px; }
 
 .recent-list { display: flex; flex-direction: column; gap: 6px; }
 .recent-item {

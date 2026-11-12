@@ -145,8 +145,6 @@ function renderHome(message) {
     if (file) upload(file);
   });
 
-  const examples = (state.status && state.status.examples) || [];
-
   app.replaceChildren(
     el('div', { class: 'home' },
       el('h1', {}, 'Géoréférencer un plan cadastral'),
@@ -155,12 +153,7 @@ function renderHome(message) {
       message ? el('p', { class: 'note note-bad' }, message) : null,
       drop,
       input,
-      examples.length ? el('div', { class: 'examples' },
-        el('h2', {}, "Ou essayer avec un plan d'exemple"),
-        el('div', { class: 'examples-list' },
-          examples.map((name) => el('button', { class: 'btn', title: name, onclick: () => startExample(name) }, name))),
-      ) : null,
-      el('div', { id: 'recent', class: 'examples' }),
+      el('div', { id: 'recent', class: 'recent' }),
     ),
   );
 
@@ -218,16 +211,6 @@ async function upload(file) {
     startJob(job);
   } catch (error) {
     renderHome(`Impossible de déposer ce fichier : ${error.message}`);
-  }
-}
-
-async function startExample(name) {
-  renderSending(name);
-  try {
-    const job = await api(`/api/jobs?example=${encodeURIComponent(name)}`, { method: 'POST' });
-    startJob(job);
-  } catch (error) {
-    renderHome(`Impossible d'ouvrir cet exemple : ${error.message}`);
   }
 }
 

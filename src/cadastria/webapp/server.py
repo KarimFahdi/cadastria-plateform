@@ -1,10 +1,9 @@
 """Local HTTP server for the platform. Standard library only.
 
     GET  /                               the web page
-    GET  /api/status                     reader state, zones, example plans
+    GET  /api/status                     reader state and Lambert zones
     GET  /api/jobs                       recent plans, newest first
     POST /api/jobs?name=<file name>      upload a plan (raw request body)
-    POST /api/jobs?example=<file name>   start from a plan in data/examples
     GET  /api/jobs/<id>                  job state, analysis and result
     POST /api/jobs/<id>/check            solve only (live checks while editing)
     POST /api/jobs/<id>/georef           georeference and write the outputs
@@ -19,7 +18,6 @@ from __future__ import annotations
 import json
 import mimetypes
 import re
-import shutil
 import threading
 import time
 import traceback
@@ -52,7 +50,6 @@ class Platform:
     def __init__(self, root: Path, use_reader: bool = True):
         self.root = Path(root)
         self.work_dir = self.root / "outputs" / "platform"
-        self.examples_dir = self.root / "data" / "examples"
         self.work_dir.mkdir(parents=True, exist_ok=True)
 
         self.jobs: dict[str, dict] = {}
@@ -149,18 +146,13 @@ class Platform:
     # -- jobs ---------------------------------------------------------------
 
     def status(self) -> dict:
-        examples = []
-        if self.examples_dir.exists():
-            examples = sorted(p.name for p in self.examples_dir.iterdir() if p.suffix.lower() in ALLOWED_SUFFIXES)
-
         return {
             "reader": {"state": self.reader_state, "error": self.reader_error},
             "zones": [{"epsg": code, "label": label} for code, label in ZONES.items()],
             "default_epsg": DEFAULT_EPSG,
-            "examples": examples,
         }
 
-    def create_job(self, name: str, data: bytes | None = None, source: Path | None = None) -> dict:
+    def create_job(self, name: str, data: bytes) -> dict:
         suffix = Path(name).suffix.lower()
         if suffix not in ALLOWED_SUFFIXES:
             raise ValueError(f"Type de fichier non pris en charge : {suffix or '(sans extension)'}")
@@ -170,10 +162,7 @@ class Platform:
         job_dir.mkdir(parents=True, exist_ok=True)
 
         stored = job_dir / f"{safe_stem(name)}{suffix}"
-        if data is not None:
-            stored.write_bytes(data)
-        else:
-            shutil.copyfile(source, stored)
+        stored.write_bytes(data)
 
         job = {
             "id": job_id,
@@ -419,18 +408,11 @@ class Handler(BaseHTTPRequestHandler):
 
         try:
             if path == "/api/jobs":
-                if "example" in query:
-                    name = Path(query["example"][0]).name
-                    source = self.platform.examples_dir / name
-                    if not source.is_file():
-                        return self._error(404, "Exemple introuvable.")
-                    job = self.platform.create_job(name, source=source)
-                else:
-                    name = Path(query.get("name", ["plan.pdf"])[0]).name
-                    data = self._body()
-                    if not data:
-                        return self._error(400, "Fichier vide.")
-                    job = self.platform.create_job(name, data=data)
+                name = Path(query.get("name", ["plan.pdf"])[0]).name
+                data = self._body()
+                if not data:
+                    return self._error(400, "Fichier vide.")
+                job = self.platform.create_job(name, data)
                 return self._json(self.platform.public(job), 201)
 
             match = re.fullmatch(r"/api/jobs/([^/]+)/(check|georef)", path)
