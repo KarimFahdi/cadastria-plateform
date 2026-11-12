@@ -42,16 +42,18 @@ def remove_black_speckles(
         connectivity=8
     )
 
-    cleaned_ink = np.zeros_like(ink)
+    # Keep components that are large enough to be text/lines/ticks.
+    # One lookup table indexed by label replaces a per-component scan of the
+    # whole image (same result, but seconds instead of minutes on large plans).
+    keep = (
+        (stats[:, cv2.CC_STAT_AREA] >= min_area)
+        | (stats[:, cv2.CC_STAT_WIDTH] >= min_width)
+        | (stats[:, cv2.CC_STAT_HEIGHT] >= min_height)
+    )
+    keep[0] = False  # label 0 is the background
 
-    for i in range(1, num_labels):
-        area = stats[i, cv2.CC_STAT_AREA]
-        width = stats[i, cv2.CC_STAT_WIDTH]
-        height = stats[i, cv2.CC_STAT_HEIGHT]
-
-        # Keep components that are large enough to be text/lines/ticks
-        if area >= min_area or width >= min_width or height >= min_height:
-            cleaned_ink[labels == i] = 255
+    lookup = np.where(keep, 255, 0).astype(ink.dtype)
+    cleaned_ink = lookup[labels]
 
     # Convert back: black ink = 0, white background = 255
     cleaned_binary = 255 - cleaned_ink

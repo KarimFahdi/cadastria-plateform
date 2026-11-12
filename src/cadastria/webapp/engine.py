@@ -1,0 +1,288 @@
+"""The two steps behind the web platform.
+
+``analyze_plan``      : page -> frame, graduations and the numbers read on them.
+``georeference_plan`` : graduations (or clicked points) -> GeoTIFF, control
+                        points and a web-map overlay.
+
+Both return plain dicts that can be sent to the browser as JSON.
+"""
+
+from __future__ import annotations
+
+import time
+from pathlib import Path
+
+import cv2
+import numpy as np
+
+from cadastria.detection.frame_detector import detect_frame
+from cadastria.detection.tick_detector import detect_axis_ticks
+from cadastria.export import build_gcp_geojson, save_geojson
+from cadastria.georef_axes import (
+    GeorefModel,
+    X_AXES,
+    control_points_from_solution,
+    order_frame,
+    solve_from_points,
+    solve_from_ticks,
+)
+from cadastria.georef_export import (
+    DEFAULT_EPSG,
+    ZONES,
+    read_image,
+    rectify,
+    to_latlon,
+    write_geotiff,
+    write_image,
+    write_web_overlay,
+)
+from cadastria.io_utils import load_image
+from cadastria.ocr.paddle_reader import axis_geometry, label_strip
+from cadastria.preprocessing import preprocess_image
+from cadastria.runners.tick_runner import filter_ticks_before_ocr
+
+PREVIEW_SIDE = 2000
+OVERLAY_SIDE = 2400
+STRIP_SCALE = 0.6
+AXIS_ORDER = ("bottom", "top", "left", "right")
+
+
+def _noop(_stage: str) -> None:
+    return None
+
+
+def load_page(source_path, dpi: int = 300) -> np.ndarray:
+    """Page as a BGR image: first page of a PDF, or the image file itself."""
+    source_path = Path(source_path)
+    if source_path.suffix.lower() == ".pdf":
+        return load_image(str(source_path), None, dpi=dpi)
+    return read_image(source_path)
+
+
+def safe_stem(name: str) -> str:
+    """
+    File stem reduced to plain ASCII letters, digits, "-" and "_".
+
+    Output file names end up in HTTP headers and on disk, where accented or
+    Arabic characters cause trouble, so anything else becomes "_".
+    """
+    stem = Path(name).stem
+    cleaned = "".join(ch if (ch.isascii() and ch.isalnum()) or ch in "-_" else "_" for ch in stem).strip("_")
+    return cleaned or "plan"
+
+
+def auto_eligible(solution: dict) -> bool:
+    """
+    True when a solution is trustworthy enough to skip the review screen:
+    both axes are real fits and nothing looks off. An axis that leans on the
+    other one for its scale, or that could not be settled, needs a human.
+    """
+    if not solution.get("ok"):
+        return False
+
+    blocking = {"scale_mismatch", "single_tick", "ambiguous_axis", "axis_direction", "frame_shape"}
+    return not any(warning["code"] in blocking for warning in solution.get("warnings", []))
+
+
+# ---------------------------------------------------------------------------
+# Step 1: analysis
+# ---------------------------------------------------------------------------
+
+def analyze_plan(source_path, job_dir, reader=None, progress=_noop, dpi: int = 300) -> dict:
+    """
+    Render the plan, find its frame and graduations, read their numbers.
+
+    reader   : object with ``read(image, frame_points, ticks)`` (see
+               ``PaddleLabelReader``) or None to leave the numbers empty.
+    progress : callback receiving the current stage name.
+    """
+    job_dir = Path(job_dir)
+    job_dir.mkdir(parents=True, exist_ok=True)
+    timings = {}
+
+    started = time.time()
+    progress("render")
+    image = load_page(source_path, dpi=dpi)
+    height, width = image.shape[:2]
+    timings["render"] = round(time.time() - started, 1)
+
+    scale = min(1.0, PREVIEW_SIDE / float(max(height, width)))
+    preview = cv2.resize(image, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA) if scale < 1.0 else image
+    write_image(job_dir / "preview.jpg", preview, [cv2.IMWRITE_JPEG_QUALITY, 85])
+
+    started = time.time()
+    progress("binarize")
+    binary = preprocess_image(image)["cleaned"]
+    timings["binarize"] = round(time.time() - started, 1)
+
+    started = time.time()
+    progress("frame")
+    frame = detect_frame(binary, debug=False)
+    timings["frame"] = round(time.time() - started, 1)
+
+    analysis = {
+        "image": {"width": int(width), "height": int(height), "preview": "preview.jpg", "preview_scale": scale},
+        "frame": {"found": bool(frame.found), "points": None, "method": frame.method,
+                  "confidence": round(float(frame.confidence), 3)},
+        "ticks": [],
+        "reader": getattr(reader, "name", None),
+        "proposal": {"ok": False, "reason": "no_frame", "warnings": []},
+        "auto": False,
+        "timings": timings,
+    }
+
+    if not frame.found:
+        return analysis
+
+    frame_points = order_frame(frame.points)
+    analysis["frame"]["points"] = [[round(float(x), 2), round(float(y), 2)] for x, y in frame_points]
+
+    started = time.time()
+    progress("ticks")
+    raw = detect_axis_ticks(binary=binary, frame_points=frame.points, min_peak_height=4, min_spacing=60)
+    ticks = filter_ticks_before_ocr(raw, max_ticks_per_axis=8)
+    timings["ticks"] = round(time.time() - started, 1)
+
+    started = time.time()
+    progress("ocr")
+    gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+    readings = reader.read(gray, frame.points, ticks) if reader is not None else {}
+    timings["ocr"] = round(time.time() - started, 1)
+
+    geometry = axis_geometry(frame.points)
+
+    for axis in AXIS_ORDER:
+        for index, tick in enumerate(ticks.get(axis, [])):
+            reading = (readings.get(axis) or [None] * (index + 1))[index] or {}
+            strip = reading.get("strip")
+            if strip is None:
+                strip = label_strip(gray, tick.point, axis, geometry[axis]["normal_in"])
+
+            strip_name = f"tick_{axis}_{index}.jpg"
+            small = cv2.resize(strip, None, fx=STRIP_SCALE, fy=STRIP_SCALE, interpolation=cv2.INTER_AREA)
+            write_image(job_dir / strip_name, small, [cv2.IMWRITE_JPEG_QUALITY, 80])
+
+            analysis["ticks"].append(
+                {
+                    "id": f"{axis}-{index}",
+                    "axis": axis,
+                    "kind": "x" if axis in X_AXES else "y",
+                    "x": round(float(tick.point[0]), 2),
+                    "y": round(float(tick.point[1]), 2),
+                    "strength": round(float(tick.strength), 1),
+                    "value": reading.get("value"),
+                    "text": reading.get("text", ""),
+                    "score": reading.get("score", 0.0),
+                    "strip": strip_name,
+                }
+            )
+
+    proposal = solve_from_ticks(analysis["frame"]["points"], analysis["ticks"])
+    analysis["proposal"] = proposal
+    analysis["auto"] = auto_eligible(proposal)
+    return analysis
+
+
+# ---------------------------------------------------------------------------
+# Step 2: georeferencing
+# ---------------------------------------------------------------------------
+
+def solve(analysis: dict, values: dict | None = None, points: list | None = None) -> dict:
+    """
+    Solve without writing anything: used for live checks in the review screen.
+
+    values : {tick id: number or None} overriding what was read
+    points : clicked points [{"x", "y", "X", "Y"}]; when given they are used
+             instead of the graduations
+    """
+    if points:
+        return solve_from_points(points)
+
+    if not analysis["frame"]["found"]:
+        return {"ok": False, "reason": "no_frame", "mode": "ticks", "warnings": []}
+
+    return solve_from_ticks(analysis["frame"]["points"], _ticks_with_values(analysis, values))
+
+
+def _ticks_with_values(analysis: dict, values: dict | None) -> list:
+    ticks = []
+    for tick in analysis["ticks"]:
+        item = dict(tick)
+        if values is not None and tick["id"] in values:
+            item["value"] = values[tick["id"]]
+        ticks.append(item)
+    return ticks
+
+
+def georeference_plan(source_path, job_dir, analysis: dict, values: dict | None = None,
+                      points: list | None = None, epsg: int = DEFAULT_EPSG,
+                      progress=_noop, dpi: int = 300) -> dict:
+    """
+    Georeference the plan and write the outputs into ``job_dir``.
+
+    Returns {"ok", "solution", ...}. When ``ok`` is False only the solution
+    (with its reason and warnings) is returned and nothing is written.
+    """
+    if epsg not in ZONES:
+        raise ValueError(f"Unsupported EPSG code: {epsg}")
+
+    job_dir = Path(job_dir)
+    ticks = _ticks_with_values(analysis, values)
+    solution = solve(analysis, values=values, points=points)
+
+    if not solution.get("ok"):
+        return {"ok": False, "solution": solution}
+
+    started = time.time()
+    progress("render")
+    image = load_page(source_path, dpi=dpi)
+    height, width = image.shape[:2]
+    matrix = solution["pixel_to_world"]
+    stem = safe_stem(Path(source_path).name)
+
+    progress("geotiff")
+    raster, _mask, transform = rectify(image, matrix)
+    geotiff_name = f"{stem}_georef_epsg{epsg}.tif"
+    write_geotiff(job_dir / geotiff_name, raster, transform, epsg)
+    raster_size = [int(raster.shape[1]), int(raster.shape[0])]
+    del raster
+
+    progress("overlay")
+    small, small_mask, small_transform = rectify(image, matrix, max_side=OVERLAY_SIDE)
+    overlay_name = f"overlay_epsg{epsg}.png"
+    bounds = write_web_overlay(job_dir / overlay_name, small, small_mask, small_transform, epsg)
+
+    progress("points")
+    control = control_points_from_solution(solution, ticks=ticks, points=points)
+    gcp_name = f"{stem}_points_calage_epsg{epsg}.geojson"
+    geojson = build_gcp_geojson(control, epsg=epsg, source_file=Path(source_path).name)
+    save_geojson(geojson, job_dir / gcp_name)
+
+    # Where the plan lands under each zone: the browser uses it to tell a
+    # wrong zone (plan in the sea, or in another region) from the right one.
+    model = GeorefModel(matrix)
+    if analysis["frame"]["found"]:
+        centre_pixel = np.mean(np.asarray(analysis["frame"]["points"], dtype=np.float64), axis=0)
+    else:
+        centre_pixel = np.array([width / 2.0, height / 2.0])
+    centre_x, centre_y = model.to_world([centre_pixel])[0]
+
+    zones = {}
+    for code, label in ZONES.items():
+        lat, lon = to_latlon(centre_x, centre_y, code)
+        zones[str(code)] = {"label": label, "lat": round(lat, 6), "lon": round(lon, 6)}
+
+    return {
+        "ok": True,
+        "solution": solution,
+        "epsg": epsg,
+        "zone": ZONES[epsg],
+        "centre": {"x": round(float(centre_x), 2), "y": round(float(centre_y), 2), **zones[str(epsg)]},
+        "zones": zones,
+        "bounds": bounds,
+        "files": {"geotiff": geotiff_name, "overlay": overlay_name, "points": gcp_name},
+        "raster": {"width": raster_size[0], "height": raster_size[1],
+                   "pixel_size_m": round(float(transform.a), 6)},
+        "control_points": control["points"],
+        "seconds": round(time.time() - started, 1),
+    }
