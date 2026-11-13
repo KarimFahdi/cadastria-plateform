@@ -6,11 +6,17 @@ Géoréférencement automatique de plans cadastraux marocains scannés.
 
 On glisse un plan (PDF, PNG, JPG ou TIFF) dans la page ; le plan est analysé sur l'ordinateur, puis placé sur la carte.
 
+Sous Windows, double-cliquer sur `lancer_cadastria.bat` : la plateforme démarre et la page s'ouvre dans le navigateur. Fermer la fenêtre noire arrête la plateforme.
+
+Ou, depuis un terminal ouvert dans le dossier du projet :
+
 ```bash
-python scripts/run_platform.py
+python scripts/run_platform.py --open
 ```
 
-Puis ouvrir http://127.0.0.1:8000 dans le navigateur. Options : `--port 8080` pour changer de port, `--no-reader` pour démarrer sans la lecture automatique des nombres (saisie à la main).
+Sans `--open`, ouvrir soi-même http://127.0.0.1:8000 dans le navigateur. Autres options : `--port 8080` pour changer de port, `--no-reader` pour démarrer sans la lecture automatique des nombres (saisie à la main).
+
+Au démarrage, la lecture des nombres met une vingtaine de secondes à se charger ; la page l'indique en haut à droite.
 
 Les plans cadastraux sont des données confidentielles : aucun n'est versionné. Les plans déposés et leurs résultats restent dans `outputs/`, ignoré par git, comme `data/examples/`.
 

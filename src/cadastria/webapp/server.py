@@ -18,10 +18,12 @@ from __future__ import annotations
 import json
 import mimetypes
 import re
+import socket
 import threading
 import time
 import traceback
 import uuid
+import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
@@ -447,18 +449,49 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def make_server(root: Path, host: str = "127.0.0.1", port: int = 8000, use_reader: bool = True) -> ThreadingHTTPServer:
-    Handler.platform = Platform(root, use_reader=use_reader)
     server = ThreadingHTTPServer((host, port), Handler)
     server.daemon_threads = True
+    Handler.platform = Platform(root, use_reader=use_reader)
     return server
 
 
-def run(root: Path, host: str = "127.0.0.1", port: int = 8000, use_reader: bool = True):
-    server = make_server(root, host=host, port=port, use_reader=use_reader)
-    print(f"CadastrIA : ouvrez http://{host}:{port} dans votre navigateur (Ctrl+C pour arrêter).", flush=True)
+def port_in_use(host: str, port: int) -> bool:
+    """True when something already answers on host:port."""
+    try:
+        with socket.create_connection((host, port), timeout=0.5):
+            return True
+    except OSError:
+        return False
+
+
+def run(root: Path, host: str = "127.0.0.1", port: int = 8000, use_reader: bool = True,
+        open_browser: bool = False) -> int:
+    """Serve the platform until interrupted. Returns a process exit code."""
+    url = f"http://{host}:{port}"
+
+    # Windows lets two programs listen on the same port, so ask first.
+    if port_in_use(host, port):
+        print(f"Le port {port} est déjà utilisé : la plateforme tourne peut-être déjà, essayez {url}.")
+        print(f"Sinon, relancez avec un autre port : python scripts/run_platform.py --port {port + 10}")
+        return 1
+
+    try:
+        server = make_server(root, host=host, port=port, use_reader=use_reader)
+    except OSError as exc:
+        print(f"Impossible de démarrer sur le port {port} : {exc}")
+        return 1
+
+    print(f"CadastrIA : ouvrez {url} dans votre navigateur (Ctrl+C pour arrêter).", flush=True)
+
+    if open_browser:
+        timer = threading.Timer(1.0, webbrowser.open, args=(url,))
+        timer.daemon = True
+        timer.start()
+
     try:
         server.serve_forever()
     except KeyboardInterrupt:
         print("\nArrêt.")
     finally:
         server.server_close()
+    return 0
