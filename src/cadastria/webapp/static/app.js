@@ -17,6 +17,7 @@ const state = {
   autoDone: false,   // le résultat affiché vient du calage automatique
   look: 'lines',     // affichage du plan sur la carte : 'lines' (traits seuls) ou 'full' (feuille entière)
   opacity: 90,       // opacité du plan sur la carte, en pourcentage
+  base: 'google',    // fond de carte : 'google' (satellite hybride), 'plan' ou 'satellite' (Esri)
   zoneSwitched: false, // la zone a déjà été changée automatiquement pour ce plan
   zoneNote: null,    // explication affichée après un changement automatique de zone
   loaded: false,     // les valeurs ont été initialisées depuis l'analyse
@@ -27,6 +28,27 @@ const state = {
   checkTimer: null,
   viewer: null,
   map: null,
+};
+
+/* Fonds de carte du résultat. Le premier est celui par défaut.
+   L'adresse Google est celle utilisée dans QGIS (« Google Satellite Hybrid ») ;
+   lyrs=y = photo satellite + routes et noms, hl=fr = noms en français. */
+const BASE_LAYERS = {
+  google: {
+    label: 'Google satellite hybride',
+    url: 'https://mt{s}.google.com/vt/lyrs=y&hl=fr&x={x}&y={y}&z={z}',
+    options: { subdomains: '0123', maxZoom: 22, maxNativeZoom: 20, attribution: 'Imagerie © Google' },
+  },
+  plan: {
+    label: 'Plan (OpenStreetMap)',
+    url: 'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',
+    options: { maxZoom: 22, maxNativeZoom: 19, attribution: '© OpenStreetMap' },
+  },
+  satellite: {
+    label: 'Satellite Esri',
+    url: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
+    options: { maxZoom: 22, maxNativeZoom: 18, attribution: 'Imagerie © Esri' },
+  },
 };
 
 const ANALYSIS_STEPS = [
@@ -801,8 +823,14 @@ function renderResult() {
   const mapNode = el('div', { id: 'map' });
   const opacity = el('input', { type: 'range', min: '0', max: '100', value: String(state.opacity) });
   const light = el('input', { type: 'checkbox' });
-  const basePlan = el('input', { type: 'radio', name: 'base', checked: true });
-  const baseSat = el('input', { type: 'radio', name: 'base' });
+
+  // Fonds de carte proposés ; Google satellite hybride (photo + noms) par défaut.
+  if (!BASE_LAYERS[state.base]) state.base = 'google';
+  const baseInputs = {};
+  const baseChoices = Object.entries(BASE_LAYERS).map(([code, base]) => {
+    baseInputs[code] = el('input', { type: 'radio', name: 'base', checked: code === state.base });
+    return el('label', {}, baseInputs[code], base.label);
+  });
 
   // Deux façons de voir le plan : ses traits seuls (papier transparent) ou la
   // feuille telle qu'elle a été scannée, papier blanc compris.
@@ -816,8 +844,10 @@ function renderResult() {
   light.disabled = showFull;
 
   const bar = el('div', { class: 'map-bar' },
-    el('label', {}, basePlan, 'Fond plan'),
-    el('label', {}, baseSat, 'Fond satellite'),
+    el('span', { class: 'map-group' },
+      el('span', { class: 'muted' }, 'Fond de carte :'),
+      ...baseChoices,
+    ),
     el('label', {}, 'Opacité du plan', opacity),
     el('label', {}, light, 'Encre claire'),
     el('span', { class: 'map-group' },
@@ -839,13 +869,9 @@ function renderResult() {
   } else {
     const bounds = [[result.bounds.south, result.bounds.west], [result.bounds.north, result.bounds.east]];
     const map = L.map(mapNode, { zoomSnap: 0.25 });
-    const plan = L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
-      maxZoom: 22, maxNativeZoom: 19, attribution: '© OpenStreetMap',
-    });
-    const satellite = L.tileLayer(
-      'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
-      { maxZoom: 22, maxNativeZoom: 18, attribution: 'Imagerie © Esri' });
-    plan.addTo(map);
+    const tiles = {};
+    for (const [code, base] of Object.entries(BASE_LAYERS)) tiles[code] = L.tileLayer(base.url, base.options);
+    tiles[state.base].addTo(map);
     const layer = L.imageOverlay(
       fileUrl(showFull ? fullName : result.files.overlay),
       bounds, { opacity: state.opacity / 100, interactive: false }).addTo(map);
@@ -883,8 +909,14 @@ function renderResult() {
       applyLook();
       lookNote.textContent = 'Plan complet indisponible pour ce plan.';
     });
-    basePlan.addEventListener('change', () => { map.removeLayer(satellite); plan.addTo(map); });
-    baseSat.addEventListener('change', () => { map.removeLayer(plan); satellite.addTo(map); });
+    for (const [code, input] of Object.entries(baseInputs)) {
+      input.addEventListener('change', () => {
+        if (!input.checked || code === state.base) return;
+        map.removeLayer(tiles[state.base]);
+        state.base = code;
+        tiles[code].addTo(map);   // les fonds restent sous le plan (couche de tuiles)
+      });
+    }
   }
 
   checkPlace(result);
@@ -924,7 +956,8 @@ function fillResultSide(side, result) {
       state.autoDone
         ? 'Calage automatique réussi. Vérifiez sur la carte que le plan tombe au bon endroit.'
         : 'Plan géoréférencé. Vérifiez sur la carte qu’il tombe au bon endroit.'),
-    state.zoneNote ? el('p', { class: 'note note-info' }, state.zoneNote) : null,
+    // Node.append() écrirait « null » en toutes lettres : rien à insérer = liste vide.
+    ...(state.zoneNote ? [el('p', { class: 'note note-info' }, state.zoneNote)] : []),
     el('div', { id: 'place' }, el('p', { class: 'note note-info' }, 'Recherche du lieu correspondant…')),
     ...warnings,
     el('h2', {}, 'Résumé'),

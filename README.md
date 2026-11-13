@@ -1,33 +1,95 @@
 # cadastria
 
-Géoréférencement automatique de plans cadastraux marocains scannés.
+Géoréférencement automatique de plans cadastraux marocains scannés : on glisse un plan dans une page web, il est analysé sur l'ordinateur, puis placé sur la carte.
 
-## Plateforme locale
+## Lancer la plateforme
 
-On glisse un plan (PDF, PNG, JPG ou TIFF) dans la page ; le plan est analysé sur l'ordinateur, puis placé sur la carte.
+La plateforme tourne sur votre ordinateur. Elle s'utilise dans le navigateur, mais n'est accessible que depuis ce PC (adresse http://127.0.0.1:8000).
 
-Sous Windows, double-cliquer sur `lancer_cadastria.bat` : la plateforme démarre et la page s'ouvre dans le navigateur. Fermer la fenêtre noire arrête la plateforme.
+### Au quotidien (PC déjà installé)
 
-Ou, depuis un terminal ouvert dans le dossier du projet :
+1. Ouvrir le dossier du projet dans l'Explorateur de fichiers Windows.
+2. Double-cliquer sur **`lancer_cadastria.bat`**.
+3. Une fenêtre noire s'ouvre : c'est la plateforme qui tourne. **La laisser ouverte** pendant toute l'utilisation (on peut la réduire).
+4. La page s'ouvre toute seule dans le navigateur.
+5. Attendre qu'en haut à droite de la page s'affiche **« Lecture des nombres : prête »** (une vingtaine de secondes).
+6. Glisser un plan (PDF, PNG, JPG ou TIFF) dans le grand cadre, ou cliquer dessus pour choisir le fichier.
+
+**Pour arrêter** : fermer la fenêtre noire. La page du navigateur ne répond plus ensuite, c'est normal.
+
+**Page fermée par erreur** (fenêtre noire toujours ouverte) : rouvrir http://127.0.0.1:8000 dans le navigateur.
+
+**Raccourci sur le Bureau** (facultatif) : clic droit sur `lancer_cadastria.bat` → « Afficher d'autres options » → « Envoyer vers » → « Bureau (créer un raccourci) ». Le raccourci se lance ensuite comme le fichier.
+
+### Depuis un terminal (autre façon)
+
+Ouvrir un terminal dans le dossier du projet (dans l'Explorateur : clic droit dans le dossier → « Ouvrir dans le Terminal »), puis :
 
 ```bash
 python scripts/run_platform.py --open
 ```
 
-Sans `--open`, ouvrir soi-même http://127.0.0.1:8000 dans le navigateur. Autres options : `--port 8080` pour changer de port, `--no-reader` pour démarrer sans la lecture automatique des nombres (saisie à la main).
+`Ctrl+C` arrête la plateforme. Options utiles :
 
-Au démarrage, la lecture des nombres met une vingtaine de secondes à se charger ; la page l'indique en haut à droite.
+- `--port 8010` : utiliser un autre port si le 8000 est pris ;
+- `--no-reader` : démarrer sans la lecture automatique des nombres (démarrage plus rapide, nombres saisis à la main) ;
+- sans `--open`, ouvrir soi-même http://127.0.0.1:8000.
 
-Les plans cadastraux sont des données confidentielles : aucun n'est versionné. Les plans déposés et leurs résultats restent dans `outputs/`, ignoré par git, comme `data/examples/`.
+Le fichier `lancer_cadastria.bat` accepte les mêmes options quand on le lance depuis un terminal, par exemple `lancer_cadastria.bat --port 8010`.
 
-Dépendances : celles de `requirements.txt`. La page web n'ajoute aucun paquet (serveur écrit avec la bibliothèque standard de Python). Au premier lancement, PaddleOCR télécharge ses deux modèles légers (PP-OCRv5 mobile, quelques dizaines de Mo) dans `~/.paddlex`.
+### Première installation sur un autre ordinateur (Windows)
 
-### Ce que fait la plateforme
+À faire une seule fois par ordinateur.
 
-1. **Analyse** : rendu de la page, détection du cadre et des graduations, lecture des nombres par PaddleOCR (local, gratuit).
+1. **Installer Python 3.13 (64 bits)** depuis https://www.python.org/downloads/. Pendant l'installation, cocher **« Add python.exe to PATH »**.
+2. **Récupérer le code.** Le dépôt GitHub est privé : il faut y avoir accès. Soit avec Git :
+
+   ```bash
+   git clone https://github.com/KarimFahdi/cadastria-plateform.git
+   ```
+
+   soit sur la page GitHub du dépôt : bouton « Code » → « Download ZIP », puis décompresser.
+3. **Installer les dépendances.** Ouvrir un terminal dans le dossier du projet, puis :
+
+   ```bash
+   python -m pip install -r requirements.txt
+   ```
+
+   Comptez plusieurs minutes : le téléchargement est volumineux (PaddlePaddle, OpenCV…).
+4. **Premier lancement, avec internet** : double-cliquer sur `lancer_cadastria.bat`. La première fois, PaddleOCR télécharge ses deux modèles de lecture (quelques dizaines de Mo) dans le dossier `.paddlex` de l'utilisateur. Ensuite, la lecture des nombres fonctionne sans internet.
+
+Les versions de `requirements.txt` existent toutes pour Windows 64 bits avec Python 3.13 ; les autres combinaisons n'ont pas été testées.
+
+### Mettre à jour
+
+Si le code a été récupéré avec Git, dans un terminal ouvert dans le dossier du projet :
+
+```bash
+git pull
+```
+
+puis relancer la plateforme.
+
+### En cas de problème
+
+| Ce que vous voyez | Que faire |
+|---|---|
+| « Python est introuvable » dans la fenêtre noire | Installer Python 3.13 en cochant « Add python.exe to PATH », puis relancer. |
+| « Le port 8000 est déjà utilisé » | La plateforme tourne sans doute déjà : ouvrir http://127.0.0.1:8000. Sinon, depuis un terminal : `lancer_cadastria.bat --port 8010`. |
+| « Lecture des nombres : indisponible » en haut à droite | PaddleOCR n'a pas pu démarrer : les nombres se saisissent à la main. Vérifier l'installation des dépendances, et qu'internet est disponible au tout premier lancement. |
+| La carte reste vide ou grise | La carte et ses fonds demandent internet. Les fichiers (GeoTIFF, points de calage) restent téléchargeables. |
+| Un message d'erreur, puis « La plateforme ne s'est pas lancee » | Lire le message au-dessus dans la fenêtre noire ; il indique en général le paquet manquant ou le port en cause. |
+
+## Utiliser la plateforme
+
+1. **Analyse** : rendu de la page, détection du cadre et des graduations, lecture des nombres par PaddleOCR (sur l'ordinateur, gratuit).
 2. **Calage** : une droite par axe à travers toutes les graduations lues. Un nombre mal lu ressort comme un écart et est écarté ; si le calage est sûr, il est lancé tout seul, sinon l'écran de vérification s'ouvre.
 3. **Vérification** : chaque graduation est montrée avec son extrait du plan et son nombre, modifiable. Si le cadre ou les graduations ne sont pas trouvés, on place des points à la main sur le plan et on saisit leurs coordonnées.
-4. **Résultat** : le plan superposé à la carte, le lieu trouvé (pour repérer une mauvaise zone Lambert), et les téléchargements. Sur la carte, le plan s'affiche au choix en traits seuls (papier transparent) ou en entier, noir et blanc comme sur la feuille ; un curseur règle son opacité dans les deux cas.
+4. **Résultat** : le plan superposé à la carte, le lieu trouvé (pour repérer une mauvaise zone Lambert), et les téléchargements.
+   - Fond de carte : **Google satellite hybride** (photo + routes et noms) par défaut, ou plan OpenStreetMap, ou satellite Esri.
+   - Plan cadastral : en traits seuls (papier transparent) ou en entier, noir et blanc comme sur la feuille ; un curseur règle son opacité dans les deux cas.
+
+La page d'accueil liste les plans récents ; un clic rouvre leur résultat ou leur vérification.
 
 ### Fichiers produits
 
@@ -42,14 +104,27 @@ Dans `outputs/platform/<identifiant>/` :
 
 Zone 1 Nord Maroc (EPSG:26191, par défaut), zone 2 Sud Maroc (26192), zone 3 Sahara Nord (26194), zone 4 Sahara Sud (26195). Si le plan tombe en mer ou hors du Maroc avec la zone choisie, la page le signale et propose les zones plausibles.
 
-La carte, les fonds de plan et la recherche du lieu demandent une connexion internet ; seules la latitude et la longitude du centre du plan sont envoyées au service de recherche de lieux d'OpenStreetMap.
+### Confidentialité et internet
+
+Les plans cadastraux sont des données confidentielles : aucun n'est versionné. Les plans déposés et leurs résultats restent sur l'ordinateur, dans `outputs/`, ignoré par git, comme `data/examples/`.
+
+La carte, ses fonds et la recherche du lieu demandent une connexion internet :
+
+- les fonds de carte sont chargés depuis Google, OpenStreetMap ou Esri, qui voient donc quelle zone est affichée (pas le plan lui-même) ;
+- seules la latitude et la longitude du centre du plan sont envoyées au service de recherche de lieux d'OpenStreetMap.
+
+Le fond Google utilise la même adresse que la couche « Google Satellite Hybrid » de QGIS. Google n'autorise officiellement ses images que via ses API (clé et compte de facturation) : à revoir avant toute mise en ligne publique.
 
 ### Code
 
+- `lancer_cadastria.bat` : lanceur Windows (double-clic).
+- `scripts/run_platform.py` : démarrage de la plateforme en ligne de commande.
 - `src/cadastria/georef_axes.py` : calage par axe et par points manuels.
 - `src/cadastria/georef_export.py` : GeoTIFF redressé et image pour la carte.
 - `src/cadastria/ocr/paddle_reader.py` : lecture des nombres avec PaddleOCR.
 - `src/cadastria/webapp/` : analyse, serveur local et page web.
+
+Le serveur est écrit avec la bibliothèque standard de Python : la page web n'ajoute aucun paquet à `requirements.txt`.
 
 ## Pipeline en ligne de commande
 
