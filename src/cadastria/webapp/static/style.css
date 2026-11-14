@@ -103,21 +103,6 @@ h2:first-child { margin-top: 0; }
 .drop strong { display: block; font-size: 18px; margin-bottom: 6px; }
 .drop svg { color: var(--brand); margin-bottom: 10px; }
 
-.recent { margin-top: 26px; }
-
-.recent-list { display: flex; flex-direction: column; gap: 6px; }
-.recent-item {
-  display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 14px; align-items: center;
-  text-align: left; border: 1px solid var(--line); background: var(--panel); border-radius: 8px;
-  padding: 8px 12px; cursor: pointer;
-}
-.recent-item:hover { border-color: var(--brand); background: var(--brand-soft); }
-.recent-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.recent-state { font-size: 13px; color: var(--muted); white-space: nowrap; }
-.recent-done { color: var(--ok); }
-.recent-review { color: var(--warn); }
-.recent-error { color: var(--bad); }
-
 /* ---------- progress ---------- */
 
 .progress { max-width: 560px; width: 100%; margin: 0 auto; padding: 46px 20px; }

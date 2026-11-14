@@ -86,19 +86,21 @@ puis relancer la plateforme.
    - Le cadre est recalé sur ses traits imprimés, y compris quand le scan est légèrement tourné ou n'occupe qu'une partie de la page du PDF.
    - Les textes proches du cadre qui ne sont pas des coordonnées (référence de mappe comme « 32-6-39-A », numéro de titre, heure de signature) sont ignorés.
 2. **Calage** : une droite par axe à travers toutes les graduations lues. Un nombre mal lu ressort comme un écart et est écarté ; si le calage est sûr, il est lancé tout seul, sinon l'écran de vérification s'ouvre.
+   - Au géoréférencement, la plateforme cherche ensuite les croisillons « + » imprimés aux nœuds de la grille. Ce sont des points de calage exacts : ils servent à affiner le calage (modèle affine, homographie ou polynôme de degré 2 pour une feuille déformée), mais seulement si cela améliore la précision.
+   - La précision est contrôlée sur ces croisillons : chacun est retiré à tour de rôle, le calage est refait sans lui, et l'écart à sa position est mesuré. Le résultat affiche cet écart (« Contrôle sur les croisillons »).
 3. **Vérification** : chaque graduation est montrée avec son extrait du plan et son nombre, modifiable. Si le cadre ou les graduations ne sont pas trouvés, on place des points à la main sur le plan et on saisit leurs coordonnées.
 4. **Résultat** : le plan superposé à la carte, le lieu trouvé (pour repérer une mauvaise zone Lambert), et les téléchargements.
    - Fond de carte : **Google satellite hybride** (photo + routes et noms) par défaut, ou plan OpenStreetMap, ou satellite Esri.
    - Plan cadastral : en traits seuls (papier transparent) ou en entier, noir et blanc comme sur la feuille ; un curseur règle son opacité dans les deux cas.
 
-La page d'accueil liste les plans récents ; un clic rouvre leur résultat ou leur vérification.
+**Aucun plan n'est conservé.** Un plan et tous ses fichiers sont effacés de l'ordinateur dès que vous cliquez sur « Nouveau plan » (ou sur le nom CadastrIA en haut à gauche), et ceux restés ouverts sont effacés au lancement suivant de la plateforme. Téléchargez donc le GeoTIFF et les points de calage avant de passer au plan suivant.
 
 ### Fichiers produits
 
-Dans `outputs/platform/<identifiant>/` :
+Le temps du traitement, dans `outputs/platform/<identifiant>/` :
 
 - `<nom>_georef_epsg<code>.tif` : plan redressé, nord en haut, dans la zone Lambert choisie ;
-- `<nom>_points_calage_epsg<code>.geojson` : points de calage, au même format que l'export existant ;
+- `<nom>_points_calage_epsg<code>.geojson` : points de calage, au même format que l'export existant (les croisillons mesurés quand ils ont servi au calage, sinon les intersections des graduations) ;
 - `overlay_epsg<code>.png` : traits du plan sur fond transparent, affichés sur la carte ;
 - `overlay_full_epsg<code>.png` : la feuille entière avec son papier blanc, pour l'affichage « plan complet ».
 
@@ -108,7 +110,7 @@ Zone 1 Nord Maroc (EPSG:26191, par défaut), zone 2 Sud Maroc (26192), zone 3 Sa
 
 ### Confidentialité et internet
 
-Les plans cadastraux sont des données confidentielles : aucun n'est versionné. Les plans déposés et leurs résultats restent sur l'ordinateur, dans `outputs/`, ignoré par git, comme `data/examples/`.
+Les plans cadastraux sont des données confidentielles : aucun n'est versionné (`outputs/` et `data/examples/` sont ignorés par git). Les plans déposés ne quittent pas l'ordinateur et ne sont pas conservés après usage (voir plus haut).
 
 La carte, ses fonds et la recherche du lieu demandent une connexion internet :
 
@@ -122,6 +124,8 @@ Le fond Google utilise la même adresse que la couche « Google Satellite Hybrid
 - `lancer_cadastria.bat` : lanceur Windows (double-clic).
 - `scripts/run_platform.py` : démarrage de la plateforme en ligne de commande.
 - `src/cadastria/georef_axes.py` : calage par axe et par points manuels.
+- `src/cadastria/georef_crosses.py` : recherche des croisillons imprimés, affinage et contrôle du calage.
+- `src/cadastria/detection/frame_refine.py` : recalage des bords du cadre sur les traits imprimés.
 - `src/cadastria/georef_export.py` : GeoTIFF redressé et image pour la carte.
 - `src/cadastria/ocr/paddle_reader.py` : lecture des nombres avec PaddleOCR.
 - `src/cadastria/webapp/` : analyse, serveur local et page web.

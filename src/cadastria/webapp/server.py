@@ -1,16 +1,20 @@
 """Local HTTP server for the platform. Standard library only.
 
-    GET  /                               the web page
-    GET  /api/status                     reader state and Lambert zones
-    GET  /api/jobs                       recent plans, newest first
-    POST /api/jobs?name=<file name>      upload a plan (raw request body)
-    GET  /api/jobs/<id>                  job state, analysis and result
-    POST /api/jobs/<id>/check            solve only (live checks while editing)
-    POST /api/jobs/<id>/georef           georeference and write the outputs
-    GET  /api/jobs/<id>/files/<name>     a file produced for that job
+    GET    /                               the web page
+    GET    /api/status                     reader state and Lambert zones
+    POST   /api/jobs?name=<file name>      upload a plan (raw request body)
+    GET    /api/jobs/<id>                  job state, analysis and result
+    POST   /api/jobs/<id>/check            solve only (live checks while editing)
+    POST   /api/jobs/<id>/georef           georeference and write the outputs
+    GET    /api/jobs/<id>/files/<name>     a file produced for that job
+    DELETE /api/jobs/<id>                  forget a plan and delete its files
 
 The server listens on the local machine only and handles one heavy
 computation at a time.
+
+Plans are confidential, so nothing outlives its use: the page deletes a plan
+when the user moves on to the next one, and whatever is left in the work
+folder (a plan open when the platform was closed) is deleted at start-up.
 """
 
 from __future__ import annotations
@@ -18,6 +22,7 @@ from __future__ import annotations
 import json
 import mimetypes
 import re
+import shutil
 import socket
 import threading
 import time
@@ -44,6 +49,7 @@ ALLOWED_SUFFIXES = {".pdf", ".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp"}
 
 JOB_ID = re.compile(r"^[0-9a-f]{12}$")
 SAFE_NAME = re.compile(r"^[\w.\-]+$")
+GONE = "Plan introuvable : les plans sont effacés dès qu'on passe au suivant ou qu'on ferme la plateforme."
 
 
 class Platform:
@@ -63,7 +69,7 @@ class Platform:
         self.reader_error = None
         self.reader_ready = threading.Event()
 
-        self._load_saved_jobs()
+        self._clear_work_dir()
 
         if use_reader:
             # Importing PaddleOCR freezes the whole process for several seconds,
@@ -90,60 +96,36 @@ class Platform:
         finally:
             self.reader_ready.set()
 
-    # -- jobs kept across restarts -------------------------------------------
+    # -- nothing is kept ------------------------------------------------------
 
-    SAVED_KEYS = ("id", "name", "status", "stage", "error", "analysis", "result", "georef_error", "inputs",
-                  "created")
+    def _clear_work_dir(self):
+        """Delete the plans left from a previous run (platform closed on a plan)."""
+        for path in self.work_dir.iterdir():
+            if path.is_dir() and JOB_ID.match(path.name):
+                shutil.rmtree(path, ignore_errors=True)
 
-    def _save(self, job: dict):
-        """Write the job next to its files so it survives a server restart."""
+    def delete_job(self, job_id: str) -> bool:
+        """
+        Forget a plan and delete its folder (the uploaded copy and every
+        result). A plan still being computed is deleted when its worker ends.
+        """
         with self.state_lock:
-            data = {key: job[key] for key in self.SAVED_KEYS}
-            data["source"] = job["source"].name
-            target = job["dir"] / "job.json"
+            job = self.jobs.pop(job_id, None)
+            if job is None:
+                return False
+            job["deleted"] = True
+            busy = job["status"] in ("analyzing", "georeferencing")
 
-        try:
-            target.write_text(json.dumps(data, ensure_ascii=False, default=str), encoding="utf-8")
-        except OSError:
-            traceback.print_exc()
+        if not busy:
+            shutil.rmtree(job["dir"], ignore_errors=True)
+        return True
 
-    def _load_saved_jobs(self):
-        for path in sorted(self.work_dir.glob("*/job.json")):
-            try:
-                data = json.loads(path.read_text(encoding="utf-8"))
-                job = {key: data.get(key) for key in self.SAVED_KEYS}
-                job["source"] = path.parent / data["source"]
-                job["dir"] = path.parent
-
-                if not JOB_ID.match(str(job["id"])) or not job["source"].is_file():
-                    continue
-
-                if job["status"] in ("analyzing", "georeferencing"):
-                    # The server stopped in the middle of the work.
-                    if job["analysis"] is not None:
-                        job.update(status="done" if job["result"] else "review", stage=None)
-                    else:
-                        job.update(status="error", stage=None,
-                                   error="Traitement interrompu par l'arrêt du serveur. Déposez le plan à nouveau.")
-
-                self.jobs[job["id"]] = job
-            except (OSError, ValueError, KeyError):
-                traceback.print_exc()
-
-    def recent(self, limit: int = 30) -> list:
-        """Latest jobs, newest first, for the home page."""
+    def _release(self, job: dict):
+        """Called by a worker when it is done: finish a deletion it delayed."""
         with self.state_lock:
-            jobs = sorted(self.jobs.values(), key=lambda job: job.get("created") or 0, reverse=True)[:limit]
-            return [
-                {
-                    "id": job["id"],
-                    "name": job["name"],
-                    "status": job["status"],
-                    "created": job.get("created"),
-                    "zone": (job["result"] or {}).get("zone"),
-                }
-                for job in jobs
-            ]
+            deleted = job.get("deleted", False)
+        if deleted:
+            shutil.rmtree(job["dir"], ignore_errors=True)
 
     # -- jobs ---------------------------------------------------------------
 
@@ -194,10 +176,6 @@ class Platform:
         with self.state_lock:
             job.update(changes)
 
-        # Stage updates are frequent and short-lived; only settled states are saved.
-        if changes.get("status") in ("review", "done", "error"):
-            self._save(job)
-
     def public(self, job: dict) -> dict:
         with self.state_lock:
             return {
@@ -222,6 +200,8 @@ class Platform:
             except Exception as exc:
                 traceback.print_exc()
                 self._set(job, status="error", stage=None, error=f"{type(exc).__name__}: {exc}")
+            finally:
+                self._release(job)
 
     def full_overlay(self, job: dict, name: str) -> bool:
         """
@@ -237,12 +217,11 @@ class Platform:
 
         with self.state_lock:
             result["files"]["overlay_full"] = name
-        self._save(job)
         return True
 
     def start_georef(self, job: dict, payload: dict):
-        # What the user submitted (corrected numbers or clicked points) is kept
-        # with the job, so reopening the plan later shows the same thing.
+        # What the user submitted (corrected numbers or clicked points) stays
+        # with the job, so going back to the review screen shows the same thing.
         inputs = {
             "values": _clean_values(payload.get("values")),
             "points": _clean_points(payload.get("points")),
@@ -272,6 +251,8 @@ class Platform:
                 traceback.print_exc()
                 self._set(job, status="review", stage=None,
                           georef_error={"ok": False, "reason": "exception", "message": f"{type(exc).__name__}: {exc}"})
+            finally:
+                self._release(job)
 
 
 def _clean_values(values):
@@ -375,14 +356,11 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/status":
             return self._json(self.platform.status())
 
-        if path == "/api/jobs":
-            return self._json(self.platform.recent())
-
         match = re.fullmatch(r"/api/jobs/([^/]+)", path)
         if match:
             job = self._job(match.group(1))
             if job is None:
-                return self._error(404, "Plan introuvable (le serveur a peut-être redémarré).")
+                return self._error(404, GONE)
             return self._json(self.platform.public(job))
 
         match = re.fullmatch(r"/api/jobs/([^/]+)/files/([^/]+)", path)
@@ -403,6 +381,15 @@ class Handler(BaseHTTPRequestHandler):
 
         return self._error(404, "Adresse inconnue.")
 
+    def do_DELETE(self):
+        path = unquote(urlparse(self.path).path)
+        match = re.fullmatch(r"/api/jobs/([^/]+)", path)
+        if not match or not JOB_ID.match(match.group(1)):
+            return self._error(404, "Adresse inconnue.")
+        if not self.platform.delete_job(match.group(1)):
+            return self._error(404, GONE)
+        return self._json({"deleted": True})
+
     def do_POST(self):
         url = urlparse(self.path)
         path = unquote(url.path)
@@ -421,7 +408,7 @@ class Handler(BaseHTTPRequestHandler):
             if match:
                 job = self._job(match.group(1))
                 if job is None:
-                    return self._error(404, "Plan introuvable (le serveur a peut-être redémarré).")
+                    return self._error(404, GONE)
                 if job["analysis"] is None:
                     return self._error(409, "L'analyse du plan n'est pas terminée.")
 

@@ -60,6 +60,7 @@ const ANALYSIS_STEPS = [
 ];
 const GEOREF_STEPS = [
   ['render', 'Rendu de la page'],
+  ['crosses', 'Recherche des croisillons'],
   ['geotiff', 'Écriture du GeoTIFF'],
   ['overlay', 'Préparation de la carte'],
   ['points', 'Points de calage'],
@@ -144,6 +145,11 @@ async function refreshStatus() {
 function renderHome(message) {
   stopPolling();
   destroyMap();
+  // Rien n'est gardé : quitter un plan l'efface de l'ordinateur (copie
+  // déposée et résultats). Le serveur efface aussi les restes au démarrage.
+  if (state.job) {
+    fetch(`/api/jobs/${state.job.id}`, { method: 'DELETE' }).catch(() => {});
+  }
   state.job = null;
   if (location.hash) history.replaceState(null, '', location.pathname);
 
@@ -175,42 +181,9 @@ function renderHome(message) {
       message ? el('p', { class: 'note note-bad' }, message) : null,
       drop,
       input,
-      el('div', { id: 'recent', class: 'recent' }),
+      el('p', { class: 'muted small', style: 'margin-top:14px' },
+        'Aucun plan n’est conservé : chaque plan et ses résultats sont effacés de l’ordinateur dès que vous passez au suivant ou fermez la plateforme.'),
     ),
-  );
-
-  loadRecent();
-}
-
-const STATUS_LABELS = {
-  done: 'géoréférencé',
-  review: 'à vérifier',
-  error: 'échec',
-  analyzing: 'analyse en cours',
-  georeferencing: 'géoréférencement en cours',
-};
-
-async function loadRecent() {
-  let jobs;
-  try {
-    jobs = await api('/api/jobs');
-  } catch (error) {
-    return;
-  }
-  const box = document.getElementById('recent');
-  if (!box || !jobs.length) return;
-
-  box.replaceChildren(
-    el('h2', {}, 'Plans récents'),
-    el('div', { class: 'recent-list' }, jobs.map((job) => {
-      const when = job.created ? new Date(job.created * 1000).toLocaleString('fr-FR', { dateStyle: 'short', timeStyle: 'short' }) : '';
-      const label = STATUS_LABELS[job.status] || job.status;
-      return el('button', { class: 'recent-item', onclick: () => resumeJob(job.id) },
-        el('span', { class: 'recent-name' }, job.name),
-        el('span', { class: `recent-state recent-${job.status}` }, job.zone ? `${label} · ${job.zone}` : label),
-        el('span', { class: 'muted small' }, when),
-      );
-    })),
   );
 }
 
@@ -934,6 +907,23 @@ function fillResultSide(side, result) {
     method = `graduations : ${solution.axes.x.used.length} en X, ${solution.axes.y.used.length} en Y`;
   }
 
+  // Croisillons « + » imprimés aux nœuds de la grille : affinage et contrôle.
+  const crosses = result.crosses || {};
+  const MODEL_NAMES = { affine: 'affine', homography: 'homographie', poly2: 'polynôme de degré 2' };
+  let crossRow = null;
+  if (crosses.used) {
+    method += `, affiné sur ${crosses.points.length} croisillons imprimés (${MODEL_NAMES[crosses.model] || crosses.model})`;
+    crossRow = ['Contrôle sur les croisillons',
+      `écart médian ${fr(crosses.loo.median_cm, 0)} cm, max ${fr(crosses.loo.max_cm, 0)} cm `
+      + `(avant affinage : ${fr(crosses.check.median_cm, 0)} cm)`];
+  } else if (crosses.check) {
+    crossRow = ['Contrôle sur les croisillons',
+      `${crosses.check.crosses} croisillons : écart médian ${fr(crosses.check.median_cm, 0)} cm, `
+      + `max ${fr(crosses.check.max_cm, 0)} cm`];
+  } else if (solution.mode !== 'points') {
+    crossRow = ['Contrôle sur les croisillons', 'aucun croisillon repéré'];
+  }
+
   const rows = [
     ['Zone', `${result.zone} (EPSG:${result.epsg})`],
     ['Centre du plan', `X ${fr(result.centre.x, 1)} · Y ${fr(result.centre.y, 1)}`],
@@ -942,9 +932,15 @@ function fillResultSide(side, result) {
     ['Rotation du scan', `${fr(solution.rotation_deg)}°`],
     ['Écart d’échelle X / Y', `${fr(solution.scale_mismatch_percent)} %`],
     ['Méthode', method],
+    ...(crossRow ? [crossRow] : []),
   ];
 
-  const warnings = (solution.warnings || []).map((warning) => {
+  // Quand des croisillons ont été mesurés, ce sont eux qui contrôlent le
+  // calage : l'avertissement « deux graduations seulement » n'a plus lieu d'être.
+  const checkedOnCrosses = Boolean(crosses.used || crosses.check);
+  const warnings = (solution.warnings || [])
+    .filter((warning) => !(checkedOnCrosses && warning.code === 'unchecked_axis'))
+    .map((warning) => {
     const [level, text] = warningNote(warning);
     return el('p', { class: `note note-${level}` }, text);
   });
@@ -963,6 +959,8 @@ function fillResultSide(side, result) {
     el('h2', {}, 'Résumé'),
     el('table', { class: 'facts' }, rows.map(([key, value]) => el('tr', {}, el('td', {}, key), el('td', {}, value)))),
     el('h2', {}, 'Téléchargements'),
+    el('p', { class: 'note note-warn' },
+      'Téléchargez ce dont vous avez besoin : ce plan et ses fichiers seront effacés de l’ordinateur dès que vous cliquerez sur « Nouveau plan » ou fermerez la plateforme.'),
     el('div', { class: 'downloads' },
       el('a', { href: fileUrl(result.files.geotiff, true) },
         el('span', {}, 'Plan géoréférencé (GeoTIFF, nord en haut)'), el('span', {}, 'Télécharger')),
