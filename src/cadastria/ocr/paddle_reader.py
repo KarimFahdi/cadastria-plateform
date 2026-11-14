@@ -31,15 +31,31 @@ REC_MODEL = "PP-OCRv5_mobile_rec"
 
 _DIGIT_PIECE = re.compile(r"^[\d\s.\-]+$")
 
+# Texts printed near the frame that hold 5-6 digits but are never a
+# coordinate label: map sheet references with several dash-separated groups
+# ("32-6-39-A", "25-12-18-0"), title numbers ("47/79840") and times
+# ("10:31:54"). A label is one number; the dash of the tick line only sits
+# at its start or end ("-211 800", "297 850-").
+_NOT_A_LABEL = re.compile(r"\d\s*[-–—]\s*\d+\s*[-–—]\s*\d|\d\s*[/:]\s*\d")
+
 
 def number_from_text(text: str):
     """Return the 5-6 digit coordinate contained in ``text``, or None."""
+    if _NOT_A_LABEL.search(str(text)):
+        return None
+
     digits = re.sub(r"\D", "", str(text))
     if not 5 <= len(digits) <= 6:
         return None
 
     value = int(digits)
-    return value if MIN_VALUE <= value <= MAX_VALUE else None
+    if not MIN_VALUE <= value <= MAX_VALUE:
+        return None
+
+    # Grid labels are round numbers, multiples of 10 at least. A last digit
+    # other than 0 is a misread of that 0, often next to the tick line
+    # ("182908" for "182900").
+    return value - value % 10
 
 
 def _order_points(points) -> np.ndarray:

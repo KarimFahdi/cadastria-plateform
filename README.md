@@ -83,6 +83,8 @@ puis relancer la plateforme.
 ## Utiliser la plateforme
 
 1. **Analyse** : rendu de la page, détection du cadre et des graduations, lecture des nombres par PaddleOCR (sur l'ordinateur, gratuit).
+   - Le cadre est recalé sur ses traits imprimés, y compris quand le scan est légèrement tourné ou n'occupe qu'une partie de la page du PDF.
+   - Les textes proches du cadre qui ne sont pas des coordonnées (référence de mappe comme « 32-6-39-A », numéro de titre, heure de signature) sont ignorés.
 2. **Calage** : une droite par axe à travers toutes les graduations lues. Un nombre mal lu ressort comme un écart et est écarté ; si le calage est sûr, il est lancé tout seul, sinon l'écran de vérification s'ouvre.
 3. **Vérification** : chaque graduation est montrée avec son extrait du plan et son nombre, modifiable. Si le cadre ou les graduations ne sont pas trouvés, on place des points à la main sur le plan et on saisit leurs coordonnées.
 4. **Résultat** : le plan superposé à la carte, le lieu trouvé (pour repérer une mauvaise zone Lambert), et les téléchargements.

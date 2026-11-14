@@ -15,7 +15,8 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from cadastria.detection.frame_detector import detect_frame
+from cadastria.detection.frame_detector import FrameDetectionResult, detect_frame
+from cadastria.detection.frame_refine import refine_frame
 from cadastria.detection.tick_detector import detect_axis_ticks
 from cadastria.export import build_gcp_geojson, save_geojson
 from cadastria.georef_axes import (
@@ -42,6 +43,8 @@ from cadastria.preprocessing import preprocess_image
 from cadastria.runners.tick_runner import filter_ticks_before_ocr
 
 PREVIEW_SIDE = 2000
+CONTENT_FILL_LIMIT = 0.75   # below this share of the page, the frame is searched on the drawing only
+CONTENT_MARGIN = 0.04       # margin kept around the drawing, as a share of its size
 OVERLAY_SIDE = 2400
 STRIP_SCALE = 0.6
 AXIS_ORDER = ("bottom", "top", "left", "right")
@@ -57,6 +60,82 @@ def load_page(source_path, dpi: int = 300) -> np.ndarray:
     if source_path.suffix.lower() == ".pdf":
         return load_image(str(source_path), None, dpi=dpi)
     return read_image(source_path)
+
+
+def content_box(binary: np.ndarray, min_ink: float = 0.0005):
+    """
+    Part of the page that holds the drawing, as (x0, y0, x1, y1), and the
+    share of the page it covers.
+
+    Some PDFs place the scanned sheet on a larger blank page. Rows and
+    columns with almost no ink (less than ``min_ink`` of their pixels) are
+    treated as empty paper.
+    """
+    ink = binary < 128
+    height, width = ink.shape
+    rows = np.flatnonzero(ink.mean(axis=1) > min_ink)
+    cols = np.flatnonzero(ink.mean(axis=0) > min_ink)
+
+    if len(rows) == 0 or len(cols) == 0:
+        return (0, 0, width, height), 1.0
+
+    x0, x1 = int(cols[0]), int(cols[-1]) + 1
+    y0, y1 = int(rows[0]), int(rows[-1]) + 1
+    fill = (x1 - x0) * (y1 - y0) / float(width * height)
+
+    mx = int(CONTENT_MARGIN * (x1 - x0))
+    my = int(CONTENT_MARGIN * (y1 - y0))
+    box = (max(0, x0 - mx), max(0, y0 - my), min(width, x1 + mx), min(height, y1 + my))
+    return box, fill
+
+
+def find_frame(binary: np.ndarray, snap: bool = True) -> FrameDetectionResult:
+    """
+    Detect the plan's frame.
+
+    The frame detector judges a candidate by its size relative to the image,
+    so on a page where the drawing fills only part of the sheet it rejects
+    the real frame and settles for a looser rectangle. In that case the
+    search runs on the drawing alone and the result is moved back to page
+    coordinates. Pages filled by the drawing are searched as before.
+
+    snap : re-fit each side on the printed frame line (see frame_refine),
+           which fixes the corners of slightly rotated scans.
+    """
+    (x0, y0, x1, y1), fill = content_box(binary)
+    frame = None
+
+    if fill < CONTENT_FILL_LIMIT:
+        found = detect_frame(np.ascontiguousarray(binary[y0:y1, x0:x1]), debug=False)
+        if found.found:
+            bx, by, bw, bh = found.bounding_box
+            frame = FrameDetectionResult(
+                found=True,
+                points=[[float(x) + x0, float(y) + y0] for x, y in found.points],
+                bounding_box=(bx + x0, by + y0, bw, bh),
+                confidence=found.confidence,
+                method=f"{found.method}_content",
+            )
+
+    if frame is None:
+        frame = detect_frame(binary, debug=False)
+
+    if not (snap and frame.found):
+        return frame
+
+    points, moved = refine_frame(binary, frame.points)
+    if not moved:
+        return frame
+
+    xs = [x for x, _y in points]
+    ys = [y for _x, y in points]
+    return FrameDetectionResult(
+        found=True,
+        points=points,
+        bounding_box=(int(min(xs)), int(min(ys)), int(max(xs) - min(xs)), int(max(ys) - min(ys))),
+        confidence=frame.confidence,
+        method=f"{frame.method}_snapped{moved}",
+    )
 
 
 def safe_stem(name: str) -> str:
@@ -117,7 +196,7 @@ def analyze_plan(source_path, job_dir, reader=None, progress=_noop, dpi: int = 3
 
     started = time.time()
     progress("frame")
-    frame = detect_frame(binary, debug=False)
+    frame = find_frame(binary)
     timings["frame"] = round(time.time() - started, 1)
 
     analysis = {
