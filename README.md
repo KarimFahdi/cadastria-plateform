@@ -106,7 +106,17 @@ Le temps du traitement, dans `outputs/platform/<identifiant>/` :
 
 ### Zones Lambert
 
-Zone 1 Nord Maroc (EPSG:26191, par défaut), zone 2 Sud Maroc (26192), zone 3 Sahara Nord (26194), zone 4 Sahara Sud (26195). Si le plan tombe en mer ou hors du Maroc avec la zone choisie, la page le signale et propose les zones plausibles.
+Zone 1 Nord Maroc (EPSG:26191), zone 2 Sud Maroc (26192), zone 3 Sahara Nord (26194), zone 4 Sahara Sud (26195).
+
+Les quatre zones réutilisent les mêmes plages de nombres : les X et Y d'un plan ne suffisent pas à dire dans quelle zone il est. La zone est donc choisie d'après **le lieu écrit sur le plan** :
+
+1. le cartouche (au-dessus et au-dessous du cadre) est lu par PaddleOCR : « Située à : … », « Carte topographique au 1/50 000 Agadir », etc. ;
+2. les noms lus sont cherchés dans un annuaire des localités du Maroc et du Sahara, tiré de [GeoNames](https://www.geonames.org) (licence CC BY 4.0), rangé dans `src/cadastria/data/places_morocco.json.gz` et utilisé sans internet ;
+3. pour chaque zone, la plateforme calcule où tomberait le plan, et garde la zone qui le place à côté de ces lieux (moins de 60 km). Les mauvaises zones tombent à des centaines de kilomètres : pour un plan d'Agadir, la zone 2 le place à une dizaine de kilomètres de la ville, la zone 1 à près de 400 km.
+
+L'écran de vérification et le résultat indiquent d'où vient la zone. Si aucun lieu n'est reconnu, la zone 1 est prise par défaut ; si le plan tombe alors en mer ou hors du Maroc, la page le signale et propose les zones plausibles.
+
+Pour reconstruire l'annuaire à partir d'une version plus récente de GeoNames : télécharger `MA.zip` et `EH.zip` sur https://download.geonames.org/export/dump/, puis lancer `python scripts/build_places.py MA.zip EH.zip`.
 
 ### Confidentialité et internet
 
@@ -125,6 +135,7 @@ Le fond Google utilise la même adresse que la couche « Google Satellite Hybrid
 - `scripts/run_platform.py` : démarrage de la plateforme en ligne de commande.
 - `src/cadastria/georef_axes.py` : calage par axe et par points manuels.
 - `src/cadastria/georef_crosses.py` : recherche des croisillons imprimés, affinage et contrôle du calage.
+- `src/cadastria/places.py` : choix de la zone Lambert d'après les lieux écrits sur le plan (annuaire GeoNames).
 - `src/cadastria/detection/frame_refine.py` : recalage des bords du cadre sur les traits imprimés.
 - `src/cadastria/georef_export.py` : GeoTIFF redressé et image pour la carte.
 - `src/cadastria/ocr/paddle_reader.py` : lecture des nombres avec PaddleOCR.

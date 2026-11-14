@@ -57,6 +57,7 @@ const ANALYSIS_STEPS = [
   ['frame', 'Détection du cadre'],
   ['ticks', 'Détection des graduations'],
   ['ocr', 'Lecture des nombres'],
+  ['place', 'Lecture du lieu (zone Lambert)'],
 ];
 const GEOREF_STEPS = [
   ['render', 'Rendu de la page'],
@@ -292,7 +293,12 @@ function loadInputs(job) {
   state.solution = job.analysis.proposal;
   state.mode = job.analysis.frame.found ? 'ticks' : 'points';
 
+  // Zone Lambert lue d'après les lieux écrits sur le plan (sinon zone par défaut).
+  const zone = job.analysis.zone || {};
+  if (zone.epsg) state.epsg = zone.epsg;
+
   const inputs = job.inputs;
+  if (inputs && inputs.epsg) state.epsg = inputs.epsg;
   if (inputs && inputs.points && inputs.points.length) {
     state.mode = 'points';
     state.points = inputs.points.map((p) => ({ x: p.x, y: p.y, X: String(p.X), Y: String(p.Y) }));
@@ -448,12 +454,33 @@ function renderReview() {
   requestAnimationFrame(() => { if (state.viewer === viewer) viewer.fit(); });
 }
 
+/* D'où vient la zone affichée : lieu lu sur le plan, ou zone par défaut. */
+function zoneOrigin() {
+  const zone = (state.job && state.job.analysis && state.job.analysis.zone) || {};
+  if (zone.epsg && zone.epsg === state.epsg && zone.places && zone.places.length) {
+    const names = zone.places.map((p) => `« ${p.name} » (${fr(p.km, 0)} km)`).join(', ');
+    return { fromPlan: true, text: `Choisie d’après le lieu écrit sur le plan : ${names}.` };
+  }
+  if (zone.epsg && zone.epsg !== state.epsg) {
+    return { fromPlan: false, text: 'Zone changée à la main : le plan indiquait une autre zone.' };
+  }
+  if (zone.reason === 'ambiguous') {
+    return { fromPlan: false, text: 'Les lieux lus sur le plan ne permettent pas de trancher : vérifiez la zone.' };
+  }
+  return { fromPlan: false, text: 'Aucun lieu reconnu sur le plan : zone par défaut, à vérifier.' };
+}
+
 function zoneField(onChange) {
   const zones = (state.status && state.status.zones) || [];
-  const select = el('select', { onchange: () => onChange(parseInt(select.value, 10)) },
-    zones.map((zone) => el('option', { value: zone.epsg, selected: zone.epsg === state.epsg },
-      `${zone.label} (EPSG:${zone.epsg})`)));
-  return el('div', { class: 'field' }, el('label', {}, 'Zone Lambert'), select);
+  const hint = el('div', { class: 'small muted', style: 'margin-top:4px' }, zoneOrigin().text);
+  const select = el('select', {
+    onchange: () => {
+      onChange(parseInt(select.value, 10));
+      hint.textContent = zoneOrigin().text;
+    },
+  }, zones.map((zone) => el('option', { value: zone.epsg, selected: zone.epsg === state.epsg },
+    `${zone.label} (EPSG:${zone.epsg})`)));
+  return el('div', { class: 'field' }, el('label', {}, 'Zone Lambert'), select, hint);
 }
 
 function setMode(mode) {
@@ -926,6 +953,7 @@ function fillResultSide(side, result) {
 
   const rows = [
     ['Zone', `${result.zone} (EPSG:${result.epsg})`],
+    ['Choix de la zone', zoneOrigin().text],
     ['Centre du plan', `X ${fr(result.centre.x, 1)} · Y ${fr(result.centre.y, 1)}`],
     ['Latitude, longitude', `${fr(result.centre.lat, 5)}°, ${fr(result.centre.lon, 5)}°`],
     ['Taille d’un pixel', `${fr(metres.mean * 100)} cm`],
@@ -1039,7 +1067,8 @@ async function checkPlace(result) {
 
   // Calage automatique : la zone par défaut n'a pas été choisie par l'utilisateur.
   // Si une seule autre zone place le plan au Maroc, on la prend sans demander.
-  if (found.length === 1 && state.autoDone && !state.zoneSwitched) {
+  // Une zone lue sur le plan n'est pas changée en silence : on signale seulement.
+  if (found.length === 1 && state.autoDone && !state.zoneSwitched && !zoneOrigin().fromPlan) {
     state.zoneSwitched = true;
     state.zoneNote = `Zone choisie automatiquement : ${found[0].label} (${found[0].name}). `
       + `Avec ${result.zone}, le plan ${place.sea ? 'tombait en mer' : 'tombait hors du Maroc'}.`;

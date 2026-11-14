@@ -20,6 +20,7 @@ from cadastria.detection.frame_refine import refine_frame
 from cadastria.detection.tick_detector import detect_axis_ticks
 from cadastria.export import build_gcp_geojson, save_geojson
 from cadastria.georef_crosses import model_from_report, refine_with_crosses
+from cadastria.places import ZoneVote
 from cadastria.georef_axes import (
     GeorefModel,
     X_AXES,
@@ -208,6 +209,7 @@ def analyze_plan(source_path, job_dir, reader=None, progress=_noop, dpi: int = 3
         "reader": getattr(reader, "name", None),
         "proposal": {"ok": False, "reason": "no_frame", "warnings": []},
         "auto": False,
+        "zone": {"epsg": None, "reason": "no_frame"},
         "timings": timings,
     }
 
@@ -260,7 +262,103 @@ def analyze_plan(source_path, job_dir, reader=None, progress=_noop, dpi: int = 3
     proposal = solve_from_ticks(analysis["frame"]["points"], analysis["ticks"])
     analysis["proposal"] = proposal
     analysis["auto"] = auto_eligible(proposal)
+
+    # Lambert zone, from the place names written in the title block.
+    started = time.time()
+    progress("place")
+    analysis["zone"] = guess_zone(gray, analysis, reader)
+    timings["place"] = round(time.time() - started, 1)
     return analysis
+
+
+TITLE_ABOVE = 0.22   # share of the frame height read above the frame
+TITLE_BELOW = 0.16   # ... and below it
+TITLE_SIDES = 0.06   # extra width on each side, as a share of the frame width
+TITLE_SMALL_WIDTH = 3000   # px; narrower title blocks come from poor scans and are enlarged
+
+
+def title_block_bands(gray: np.ndarray, frame_points) -> list[np.ndarray]:
+    """The page just above and just below the frame, where the title block is."""
+    tl, tr, br, bl = order_frame(frame_points)
+    left, right = min(tl[0], bl[0]), max(tr[0], br[0])
+    top, bottom = min(tl[1], tr[1]), max(bl[1], br[1])
+    width, height = right - left, bottom - top
+    page_h, page_w = gray.shape[:2]
+
+    x0 = int(max(0, left - TITLE_SIDES * width))
+    x1 = int(min(page_w, right + TITLE_SIDES * width))
+    limits = [
+        (top - TITLE_ABOVE * height, top + 0.03 * height),
+        (bottom - 0.03 * height, bottom + TITLE_BELOW * height),
+    ]
+
+    bands = []
+    for y_start, y_end in limits:
+        y0, y1 = int(max(0, y_start)), int(min(page_h, y_end))
+        if y1 - y0 > 10 and x1 - x0 > 10:
+            crop = np.ascontiguousarray(gray[y0:y1, x0:x1])
+            if crop.shape[1] < TITLE_SMALL_WIDTH:
+                # Poor scans: the small print of the title block reads better enlarged.
+                crop = cv2.resize(crop, None, fx=2.0, fy=2.0, interpolation=cv2.INTER_CUBIC)
+            bands.append(crop)
+    return bands
+
+
+def title_block_lines(gray: np.ndarray, frame_points, reader) -> list[str]:
+    """Every text line printed just above and just below the frame."""
+    lines = []
+    for band in title_block_bands(gray, frame_points):
+        lines += reader.read_block(band)
+    return lines
+
+
+def plan_position(analysis: dict):
+    """
+    Rough ground position of the plan (x, y), zone not known: the frame
+    centre if the graduations give a solution, else the median of the
+    numbers read on each axis.
+    """
+    proposal = analysis.get("proposal") or {}
+    if proposal.get("ok"):
+        centre = np.mean(np.asarray(analysis["frame"]["points"], dtype=np.float64), axis=0)
+        return GeorefModel(proposal["pixel_to_world"]).to_world([centre])[0]
+
+    xs = [t["value"] for t in analysis["ticks"] if t["kind"] == "x" and t["value"] is not None]
+    ys = [t["value"] for t in analysis["ticks"] if t["kind"] == "y" and t["value"] is not None]
+    if xs and ys:
+        return float(np.median(xs)), float(np.median(ys))
+    return None
+
+
+def guess_zone(gray: np.ndarray, analysis: dict, reader) -> dict:
+    """
+    Choose the Lambert zone from the places named on the plan
+    (see cadastria.places). ``epsg`` is None when it cannot be told.
+    """
+    if reader is None:
+        return {"epsg": None, "reason": "no_reader"}
+    if not analysis["frame"]["found"]:
+        return {"epsg": None, "reason": "no_frame"}
+
+    position = plan_position(analysis)
+    if position is None:
+        return {"epsg": None, "reason": "no_coordinates"}
+
+    vote = ZoneVote(float(position[0]), float(position[1]))
+    try:
+        # Line by line, top block first ("Située à ..."), then the bottom one
+        # ("Carte topographique au 1/50 000 ..."), stopping once it is clear.
+        for band in title_block_bands(gray, analysis["frame"]["points"]):
+            for line in reader.iter_block_lines(band):
+                vote.add_line(line)
+                if vote.decided():
+                    return vote.result()
+    except Exception as exc:  # reading the title block must never block the analysis
+        report = vote.result()
+        report.setdefault("message", f"{type(exc).__name__}: {exc}")
+        return report
+
+    return vote.result()
 
 
 def full_overlay_name(epsg: int) -> str:

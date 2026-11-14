@@ -166,6 +166,7 @@ class PaddleLabelReader:
         self.det_model = det_model
         self.rec_model = rec_model
         self._ocr = None
+        self._block = None
         self._lock = threading.Lock()
 
     def load(self):
@@ -215,6 +216,78 @@ class PaddleLabelReader:
                     )
                 )
         return lines
+
+    def _load_block_models(self):
+        """
+        Separate detection and recognition models for blocks of text.
+
+        A title block holds many long lines and recognition dominates the
+        time, so it runs with the CPU acceleration (oneDNN) that only the
+        detection model crashes with; it falls back to plain CPU if needed.
+        Called under the lock.
+        """
+        if self._block is not None:
+            return self._block
+
+        from paddleocr import TextDetection, TextRecognition
+
+        detection = TextDetection(model_name=self.det_model, enable_mkldnn=False)
+        try:
+            recognition = TextRecognition(model_name=self.rec_model, enable_mkldnn=True)
+            recognition.predict([np.full((48, 160, 3), 255, dtype=np.uint8)])
+        except Exception:
+            recognition = TextRecognition(model_name=self.rec_model, enable_mkldnn=False)
+
+        self._block = (detection, recognition)
+        return self._block
+
+    def iter_block_lines(self, gray: np.ndarray, detection_side: int = 1280):
+        """
+        Yield the lines of a block of printed text (title block above or below
+        the frame), top to bottom, recognising one row at a time so the caller
+        can stop as soon as it has what it needs.
+
+        Boxes on the same row are joined left to right, so that "Située à :"
+        and the place names after it end up on one line.
+        """
+        if self._ocr is None:
+            self.load()
+        if gray.size == 0:
+            return
+
+        image = cv2.cvtColor(gray, cv2.COLOR_GRAY2BGR) if gray.ndim == 2 else gray
+        with self._lock:
+            detection, recognition = self._load_block_models()
+            found = detection.predict(image, limit_side_len=detection_side, limit_type="max")
+
+        boxes = []
+        for poly in found[0]["dt_polys"] if found else []:
+            pts = np.asarray(poly, dtype=np.float32).reshape(-1, 2)
+            x0, y0 = np.floor(pts.min(axis=0)).astype(int)
+            x1, y1 = np.ceil(pts.max(axis=0)).astype(int)
+            if x1 - x0 >= 8 and y1 - y0 >= 6:
+                boxes.append((max(0, x0), max(0, y0), x1, y1))
+        boxes.sort(key=lambda b: (b[1] + b[3]) / 2.0)
+
+        rows: list[dict] = []
+        for box in boxes:
+            centre, height = (box[1] + box[3]) / 2.0, box[3] - box[1]
+            if rows and abs(centre - rows[-1]["centre"]) <= 0.5 * max(height, rows[-1]["height"]):
+                rows[-1]["boxes"].append(box)
+            else:
+                rows.append({"centre": centre, "height": height, "boxes": [box]})
+
+        for row in rows:
+            crops = [image[y0:y1, x0:x1] for x0, y0, x1, y1 in sorted(row["boxes"], key=lambda b: b[0])]
+            with self._lock:
+                results = recognition.predict(crops)
+            text = " ".join(str(r["rec_text"]) for r in results if str(r["rec_text"]).strip())
+            if text:
+                yield text
+
+    def read_block(self, gray: np.ndarray) -> list[str]:
+        """All the lines of a block of printed text, top to bottom."""
+        return list(self.iter_block_lines(gray))
 
     def _read_axis(self, gray, points, axis, normal_in, flipped):
         readings = []
