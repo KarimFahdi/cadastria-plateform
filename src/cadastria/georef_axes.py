@@ -110,6 +110,57 @@ def frame_skew_degrees(frame_points) -> float:
     return max(horizontal, vertical)
 
 
+class PolynomialModel:
+    """
+    Second-order polynomial pixel <-> world mapping.
+
+    Follows a gently bent sheet (paper or scan distortion), which a single
+    homography cannot. The two directions are fitted separately on the same
+    control points, each on coordinates centred and scaled for stability.
+    """
+
+    def __init__(self, forward: dict, inverse: dict):
+        self.forward = forward
+        self.inverse = inverse
+
+    @staticmethod
+    def _design(points, part: dict) -> np.ndarray:
+        pts = (np.asarray(points, dtype=np.float64).reshape(-1, 2) - part["centre"]) / part["scale"]
+        u, v = pts[:, 0], pts[:, 1]
+        return np.column_stack([np.ones(len(pts)), u, v, u * u, u * v, v * v])
+
+    @classmethod
+    def _fit_one(cls, src: np.ndarray, dst: np.ndarray) -> dict:
+        part = {"centre": src.mean(axis=0).tolist(), "scale": (src.std(axis=0) + 1e-9).tolist()}
+        coef, *_ = np.linalg.lstsq(cls._design(src, part), dst, rcond=None)
+        part["coef"] = coef.tolist()
+        return part
+
+    @classmethod
+    def fit(cls, pixels, world) -> "PolynomialModel":
+        pixels = np.asarray(pixels, dtype=np.float64)
+        world = np.asarray(world, dtype=np.float64)
+        return cls(cls._fit_one(pixels, world), cls._fit_one(world, pixels))
+
+    def to_world(self, points) -> np.ndarray:
+        return self._design(points, self.forward) @ np.asarray(self.forward["coef"])
+
+    def to_pixel(self, points) -> np.ndarray:
+        return self._design(points, self.inverse) @ np.asarray(self.inverse["coef"])
+
+    def metres_per_pixel(self, at) -> tuple[float, float]:
+        at = np.asarray(at, dtype=np.float64).reshape(1, 2)
+        base, dx, dy = self.to_world(np.vstack([at, at + [1.0, 0.0], at + [0.0, 1.0]]))
+        return float(np.linalg.norm(dx - base)), float(np.linalg.norm(dy - base))
+
+    def as_dict(self) -> dict:
+        return {"forward": self.forward, "inverse": self.inverse}
+
+    @classmethod
+    def from_dict(cls, data: dict) -> "PolynomialModel":
+        return cls(data["forward"], data["inverse"])
+
+
 class GeorefModel:
     """Pixel <-> world mapping held as one homography."""
 

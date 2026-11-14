@@ -58,12 +58,19 @@ def to_latlon(x: float, y: float, epsg: int) -> tuple[float, float]:
     return float(lat), float(lon)
 
 
+REMAP_ROWS = 512   # output rows resampled at once by the polynomial path
+
+
 def rectify(image: np.ndarray, pixel_to_world, max_side: int | None = None):
     """
     Resample the page into a north-up raster in ground coordinates.
 
-    The pixel -> world homography also straightens the rotation and slight
-    keystone of the scan, so the result needs no rotation terms.
+    pixel_to_world : a 3x3 pixel -> world matrix (or a GeorefModel), or any
+                     model with to_world / to_pixel / metres_per_pixel, such
+                     as the polynomial model fitted on the printed crosses.
+
+    The mapping also straightens the rotation and distortion of the scan, so
+    the result needs no rotation terms.
 
     max_side : cap on the output's longest side, for light previews. None
                keeps the ground size of a source pixel.
@@ -73,7 +80,10 @@ def rectify(image: np.ndarray, pixel_to_world, max_side: int | None = None):
     transform of the raster (upper-left corner convention).
     """
     height, width = image.shape[:2]
-    model = GeorefModel(pixel_to_world)
+    if isinstance(pixel_to_world, GeorefModel) or not hasattr(pixel_to_world, "to_pixel"):
+        model = pixel_to_world if isinstance(pixel_to_world, GeorefModel) else GeorefModel(pixel_to_world)
+    else:
+        model = pixel_to_world
 
     corners = model.to_world([[0, 0], [width - 1, 0], [width - 1, height - 1], [0, height - 1]])
     x_min, y_min = corners.min(axis=0)
@@ -98,32 +108,57 @@ def rectify(image: np.ndarray, pixel_to_world, max_side: int | None = None):
     out_width = int(np.ceil((x_max - x_min) / pixel_size)) + 1
     out_height = int(np.ceil((y_max - y_min) / pixel_size)) + 1
 
-    world_to_out = np.array(
-        [
-            [1.0 / pixel_size, 0.0, -x_min / pixel_size],
-            [0.0, -1.0 / pixel_size, y_max / pixel_size],
-            [0.0, 0.0, 1.0],
-        ]
-    )
-    matrix = world_to_out @ model.matrix @ shrink
-
     white = (255, 255, 255) if source.ndim == 3 else 255
-    raster = cv2.warpPerspective(
-        source,
-        matrix,
-        (out_width, out_height),
-        flags=cv2.INTER_LINEAR,
-        borderMode=cv2.BORDER_CONSTANT,
-        borderValue=white,
-    )
-    mask = cv2.warpPerspective(
-        np.full(source.shape[:2], 255, dtype=np.uint8),
-        matrix,
-        (out_width, out_height),
-        flags=cv2.INTER_NEAREST,
-        borderMode=cv2.BORDER_CONSTANT,
-        borderValue=0,
-    )
+
+    if isinstance(model, GeorefModel):
+        world_to_out = np.array(
+            [
+                [1.0 / pixel_size, 0.0, -x_min / pixel_size],
+                [0.0, -1.0 / pixel_size, y_max / pixel_size],
+                [0.0, 0.0, 1.0],
+            ]
+        )
+        matrix = world_to_out @ model.matrix @ shrink
+
+        raster = cv2.warpPerspective(
+            source,
+            matrix,
+            (out_width, out_height),
+            flags=cv2.INTER_LINEAR,
+            borderMode=cv2.BORDER_CONSTANT,
+            borderValue=white,
+        )
+        mask = cv2.warpPerspective(
+            np.full(source.shape[:2], 255, dtype=np.uint8),
+            matrix,
+            (out_width, out_height),
+            flags=cv2.INTER_NEAREST,
+            borderMode=cv2.BORDER_CONSTANT,
+            borderValue=0,
+        )
+    else:
+        # Any other model: look up the source pixel of every output pixel,
+        # a band of rows at a time to keep memory low.
+        raster = np.empty((out_height, out_width) + source.shape[2:], dtype=source.dtype)
+        mask = np.empty((out_height, out_width), dtype=np.uint8)
+        ones = np.full(source.shape[:2], 255, dtype=np.uint8)
+        world_x = x_min + np.arange(out_width) * pixel_size
+        to_source = np.linalg.inv(shrink)
+
+        for top in range(0, out_height, REMAP_ROWS):
+            bottom = min(out_height, top + REMAP_ROWS)
+            world_y = y_max - np.arange(top, bottom) * pixel_size
+            grid_x, grid_y = np.meshgrid(world_x, world_y)
+            page = model.to_pixel(np.column_stack([grid_x.ravel(), grid_y.ravel()]))
+            src_x = to_source[0, 0] * page[:, 0] + to_source[0, 2]
+            src_y = to_source[1, 1] * page[:, 1] + to_source[1, 2]
+            map_x = src_x.reshape(grid_x.shape).astype(np.float32)
+            map_y = src_y.reshape(grid_x.shape).astype(np.float32)
+
+            raster[top:bottom] = cv2.remap(source, map_x, map_y, cv2.INTER_LINEAR,
+                                           borderMode=cv2.BORDER_CONSTANT, borderValue=white)
+            mask[top:bottom] = cv2.remap(ones, map_x, map_y, cv2.INTER_NEAREST,
+                                         borderMode=cv2.BORDER_CONSTANT, borderValue=0)
 
     # Output index (0, 0) is a pixel centre; rasterio wants the pixel corner.
     transform = Affine(pixel_size, 0.0, x_min - pixel_size / 2.0, 0.0, -pixel_size, y_max + pixel_size / 2.0)

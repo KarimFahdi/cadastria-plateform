@@ -19,6 +19,7 @@ from cadastria.detection.frame_detector import FrameDetectionResult, detect_fram
 from cadastria.detection.frame_refine import refine_frame
 from cadastria.detection.tick_detector import detect_axis_ticks
 from cadastria.export import build_gcp_geojson, save_geojson
+from cadastria.georef_crosses import model_from_report, refine_with_crosses
 from cadastria.georef_axes import (
     GeorefModel,
     X_AXES,
@@ -340,18 +341,30 @@ def georeference_plan(source_path, job_dir, analysis: dict, values: dict | None 
     progress("render")
     image = load_page(source_path, dpi=dpi)
     height, width = image.shape[:2]
-    matrix = solution["pixel_to_world"]
     stem = safe_stem(Path(source_path).name)
 
+    # The printed grid crosses refine the graduation-based calibration and
+    # give an independent accuracy check (see georef_crosses).
+    crosses = {"found": 0, "used": False, "reason": "points_mode"}
+    model = GeorefModel(solution["pixel_to_world"])
+    if solution["mode"] == "ticks" and analysis["frame"]["found"]:
+        progress("crosses")
+        gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+        crosses = refine_with_crosses(gray, solution, ticks, analysis["frame"]["points"])
+        del gray
+        if crosses["used"]:
+            model = model_from_report(crosses)
+            solution = _with_model(solution, model, crosses, analysis["frame"]["points"])
+
     progress("geotiff")
-    raster, _mask, transform = rectify(image, matrix)
+    raster, _mask, transform = rectify(image, model)
     geotiff_name = f"{stem}_georef_epsg{epsg}.tif"
     write_geotiff(job_dir / geotiff_name, raster, transform, epsg)
     raster_size = [int(raster.shape[1]), int(raster.shape[0])]
     del raster
 
     progress("overlay")
-    small, small_mask, small_transform = rectify(image, matrix, max_side=OVERLAY_SIDE)
+    small, small_mask, small_transform = rectify(image, model, max_side=OVERLAY_SIDE)
     overlay_name = f"overlay_epsg{epsg}.png"
     bounds = write_web_overlay(job_dir / overlay_name, small, small_mask, small_transform, epsg)
 
@@ -360,14 +373,20 @@ def georeference_plan(source_path, job_dir, analysis: dict, values: dict | None 
     write_web_overlay(job_dir / overlay_full_name, small, small_mask, small_transform, epsg, keep_paper=True)
 
     progress("points")
-    control = control_points_from_solution(solution, ticks=ticks, points=points)
+    if crosses["used"]:
+        # The crosses are real measured control points: export them.
+        control = {"ok": True, "points": [
+            {"id": f"cp{i}", "pixel": {"x": p["x"], "y": p["y"]}, "coord": {"x": p["X"], "y": p["Y"]}}
+            for i, p in enumerate(crosses["points"], start=1)
+        ]}
+    else:
+        control = control_points_from_solution(solution, ticks=ticks, points=points)
     gcp_name = f"{stem}_points_calage_epsg{epsg}.geojson"
     geojson = build_gcp_geojson(control, epsg=epsg, source_file=Path(source_path).name)
     save_geojson(geojson, job_dir / gcp_name)
 
     # Where the plan lands under each zone: the browser uses it to tell a
     # wrong zone (plan in the sea, or in another region) from the right one.
-    model = GeorefModel(matrix)
     if analysis["frame"]["found"]:
         centre_pixel = np.mean(np.asarray(analysis["frame"]["points"], dtype=np.float64), axis=0)
     else:
@@ -392,5 +411,34 @@ def georeference_plan(source_path, job_dir, analysis: dict, values: dict | None 
         "raster": {"width": raster_size[0], "height": raster_size[1],
                    "pixel_size_m": round(float(transform.a), 6)},
         "control_points": control["points"],
+        "crosses": {key: value for key, value in crosses.items() if key not in ("pixel_to_world", "poly")},
         "seconds": round(time.time() - started, 1),
     }
+
+
+def _with_model(solution: dict, model, crosses: dict, frame_points) -> dict:
+    """
+    Copy of a solution refined on the crosses, with the figures shown to the
+    user (pixel size, scale mismatch, rotation) recomputed for the new model.
+
+    ``pixel_to_world`` stays a plain 3x3 matrix (for a polynomial model, the
+    affine fit on the same crosses); the exact model is in ``crosses``.
+    """
+    centre = np.mean(np.asarray(frame_points, dtype=np.float64), axis=0)
+    metres_x, metres_y = model.metres_per_pixel(centre)
+    mean = 0.5 * (metres_x + metres_y)
+
+    # Direction of ground east on the page, as for the graduation solution
+    # (positive = tilting down to the right).
+    base, east = model.to_pixel([model.to_world([centre])[0], model.to_world([centre])[0] + [1.0, 0.0]])
+    rotation = float(np.degrees(np.arctan2(east[1] - base[1], east[0] - base[0])))
+
+    refined = dict(solution)
+    refined.update(
+        pixel_to_world=[list(map(float, row)) for row in np.asarray(crosses["pixel_to_world"], dtype=np.float64)],
+        metres_per_pixel={"x": round(metres_x, 6), "y": round(metres_y, 6), "mean": round(mean, 6)},
+        scale_mismatch_percent=round(100 * abs(metres_x - metres_y) / mean, 2),
+        rotation_deg=round(rotation, 3),
+        refined_with="crosses",
+    )
+    return refined
