@@ -163,6 +163,14 @@ def candidate_names(lines) -> dict[str, float]:
     return found
 
 
+@lru_cache(maxsize=None)
+def _to_wgs84(code: int):
+    """Converter from a Lambert zone to latitude / longitude (created once)."""
+    from pyproj import Transformer
+
+    return Transformer.from_crs(code, 4326, always_xy=True)
+
+
 def _distance_km(lat1, lon1, lat2, lon2) -> float:
     p1, p2 = math.radians(lat1), math.radians(lat2)
     dp, dl = p2 - p1, math.radians(lon2 - lon1)
@@ -181,12 +189,10 @@ class ZoneVote:
     """
 
     def __init__(self, x: float, y: float):
-        from pyproj import Transformer
-
         self.places = load_places()
         self.positions = {}
         for code in ZONES:
-            lon, lat = Transformer.from_crs(code, 4326, always_xy=True).transform(x, y)
+            lon, lat = _to_wgs84(code).transform(x, y)
             self.positions[code] = (lat, lon)
         self.support = {code: {} for code in ZONES}
         self.seen: dict[str, float] = {}
@@ -248,6 +254,67 @@ class ZoneVote:
             places=[{"name": item["name"], "km": item["km"]} for item in names[:3]],
         )
         return report
+
+
+PLAUSIBLE_KM = 30.0     # a real plan lies this close to some known Moroccan place
+DEFAULT_EPSG = 26191
+
+
+@lru_cache(maxsize=1)
+def _place_coordinates():
+    """Latitudes and longitudes of every gazetteer entry, in radians (numpy arrays)."""
+    import numpy as np
+
+    places = load_places()
+    if places is None:
+        return None
+    coords = np.radians(np.asarray([[e[1], e[2]] for e in places["entries"]], dtype=np.float64))
+    return coords[:, 0], coords[:, 1]
+
+
+def nearest_place_km(lat: float, lon: float) -> float | None:
+    """Distance from a point to the closest place of the gazetteer, in km."""
+    import numpy as np
+
+    coords = _place_coordinates()
+    if coords is None:
+        return None
+    lats, lons = coords
+    p, l = math.radians(lat), math.radians(lon)
+    a = np.sin((lats - p) / 2) ** 2 + math.cos(p) * np.cos(lats) * np.sin((lons - l) / 2) ** 2
+    return float(2 * 6371.0 * np.arcsin(np.sqrt(np.minimum(1.0, a.min()))))
+
+
+def zone_from_position(x: float, y: float) -> dict:
+    """
+    Fallback when no place name was read: keep the zones that put the plan
+    on land in Morocco (a known place within PLAUSIBLE_KM; at sea or in the
+    middle of nowhere there is none). The default zone 1 is kept whenever it
+    is plausible; otherwise the plausible zone closest to a known place.
+
+    Returns {"epsg", "label", "reason", "nearest_km"}: reason "position" when
+    zone 1 had to be ruled out, "default" when zone 1 is plausible, and
+    "no_plausible_zone" (epsg None) when no zone puts the plan in Morocco.
+    """
+    nearest = {}
+    for code in ZONES:
+        lon, lat = _to_wgs84(code).transform(x, y)
+        distance = nearest_place_km(lat, lon)
+        if distance is None:
+            return {"epsg": None, "label": None, "reason": "no_gazetteer"}
+        nearest[code] = round(distance, 1)
+
+    report = {"nearest_km": {str(code): km for code, km in nearest.items()}}
+    plausible = [code for code, km in nearest.items() if km <= PLAUSIBLE_KM]
+
+    if DEFAULT_EPSG in plausible:
+        report.update(epsg=DEFAULT_EPSG, label=ZONES[DEFAULT_EPSG], reason="default")
+    elif plausible:
+        best = min(plausible, key=lambda code: nearest[code])
+        report.update(epsg=best, label=ZONES[best], reason="position")
+    else:
+        report.update(epsg=None, label=None, reason="no_plausible_zone")
+    return report
 
 
 def choose_zone(lines, x: float, y: float) -> dict:

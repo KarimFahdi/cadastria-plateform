@@ -20,7 +20,7 @@ from cadastria.detection.frame_refine import refine_frame
 from cadastria.detection.tick_detector import detect_axis_ticks
 from cadastria.export import build_gcp_geojson, save_geojson
 from cadastria.georef_crosses import model_from_report, refine_with_crosses
-from cadastria.places import ZoneVote
+from cadastria.places import ZoneVote, zone_from_position
 from cadastria.georef_axes import (
     GeorefModel,
     X_AXES,
@@ -332,33 +332,46 @@ def plan_position(analysis: dict):
 
 def guess_zone(gray: np.ndarray, analysis: dict, reader) -> dict:
     """
-    Choose the Lambert zone from the places named on the plan
-    (see cadastria.places). ``epsg`` is None when it cannot be told.
+    Choose the Lambert zone before any georeferencing, so the plan is shown
+    once, in the right place.
+
+    1. From the places named on the plan (see cadastria.places).
+    2. Otherwise from the position alone: zones that would put the plan at
+       sea or far from any Moroccan place are ruled out.
+
+    ``epsg`` is None only when neither can tell (no coordinates read, or no
+    zone puts the plan in Morocco).
     """
-    if reader is None:
-        return {"epsg": None, "reason": "no_reader"}
     if not analysis["frame"]["found"]:
         return {"epsg": None, "reason": "no_frame"}
 
     position = plan_position(analysis)
     if position is None:
         return {"epsg": None, "reason": "no_coordinates"}
+    x, y = float(position[0]), float(position[1])
 
-    vote = ZoneVote(float(position[0]), float(position[1]))
-    try:
-        # Line by line, top block first ("Située à ..."), then the bottom one
-        # ("Carte topographique au 1/50 000 ..."), stopping once it is clear.
-        for band in title_block_bands(gray, analysis["frame"]["points"]):
-            for line in reader.iter_block_lines(band):
-                vote.add_line(line)
-                if vote.decided():
-                    return vote.result()
-    except Exception as exc:  # reading the title block must never block the analysis
-        report = vote.result()
-        report.setdefault("message", f"{type(exc).__name__}: {exc}")
-        return report
+    report = {"epsg": None, "reason": "no_reader"}
+    if reader is not None:
+        vote = ZoneVote(x, y)
+        try:
+            # Line by line, top block first ("Située à ..."), then the bottom
+            # one ("Carte topographique au 1/50 000 ..."), stopping once clear.
+            for band in title_block_bands(gray, analysis["frame"]["points"]):
+                for line in reader.iter_block_lines(band):
+                    vote.add_line(line)
+                    if vote.decided():
+                        return vote.result()
+            report = vote.result()
+        except Exception as exc:  # reading the title block must never block the analysis
+            report = vote.result()
+            report.setdefault("message", f"{type(exc).__name__}: {exc}")
 
-    return vote.result()
+        if report.get("epsg"):
+            return report
+
+    fallback = zone_from_position(x, y)
+    fallback["place_reason"] = report.get("reason")
+    return fallback
 
 
 def full_overlay_name(epsg: int) -> str:

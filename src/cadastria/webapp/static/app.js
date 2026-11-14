@@ -18,8 +18,6 @@ const state = {
   look: 'lines',     // affichage du plan sur la carte : 'lines' (traits seuls) ou 'full' (feuille entière)
   opacity: 90,       // opacité du plan sur la carte, en pourcentage
   base: 'google',    // fond de carte : 'google' (satellite hybride), 'plan' ou 'satellite' (Esri)
-  zoneSwitched: false, // la zone a déjà été changée automatiquement pour ce plan
-  zoneNote: null,    // explication affichée après un changement automatique de zone
   loaded: false,     // les valeurs ont été initialisées depuis l'analyse
   hot: null,         // graduation survolée
   phase: 'analysis', // ce que montre l'écran de progression
@@ -213,7 +211,7 @@ async function upload(file) {
 function startJob(job) {
   Object.assign(state, {
     job, values: {}, points: [], mode: 'ticks', solution: null, hot: null,
-    autoTried: false, autoDone: false, loaded: false, zoneSwitched: false, zoneNote: null,
+    autoTried: false, autoDone: false, loaded: false,
     epsg: (state.status && state.status.default_epsg) || 26191,
     phase: 'analysis', startedAt: Date.now(),
   });
@@ -457,17 +455,25 @@ function renderReview() {
 /* D'où vient la zone affichée : lieu lu sur le plan, ou zone par défaut. */
 function zoneOrigin() {
   const zone = (state.job && state.job.analysis && state.job.analysis.zone) || {};
-  if (zone.epsg && zone.epsg === state.epsg && zone.places && zone.places.length) {
+  if (zone.epsg && zone.epsg !== state.epsg) {
+    return { fromPlan: false, text: 'Zone changée à la main : l’analyse du plan indiquait une autre zone.' };
+  }
+  if (zone.epsg && zone.reason === 'place' && zone.places && zone.places.length) {
     const names = zone.places.map((p) => `« ${p.name} » (${fr(p.km, 0)} km)`).join(', ');
     return { fromPlan: true, text: `Choisie d’après le lieu écrit sur le plan : ${names}.` };
   }
-  if (zone.epsg && zone.epsg !== state.epsg) {
-    return { fromPlan: false, text: 'Zone changée à la main : le plan indiquait une autre zone.' };
+  if (zone.epsg && zone.reason === 'position') {
+    return { fromPlan: true,
+      text: 'Aucun lieu lu sur le plan : c’est la seule zone qui place le plan sur la terre ferme, près de localités marocaines.' };
   }
-  if (zone.reason === 'ambiguous') {
-    return { fromPlan: false, text: 'Les lieux lus sur le plan ne permettent pas de trancher : vérifiez la zone.' };
+  if (zone.epsg && zone.reason === 'default') {
+    return { fromPlan: false,
+      text: 'Aucun lieu lu sur le plan : zone 1 retenue, le plan y tombe bien au Maroc. À vérifier si le plan est dans le sud.' };
   }
-  return { fromPlan: false, text: 'Aucun lieu reconnu sur le plan : zone par défaut, à vérifier.' };
+  if (zone.reason === 'no_plausible_zone') {
+    return { fromPlan: false, text: 'Aucune zone ne place ce plan au Maroc : vérifiez les nombres lus.' };
+  }
+  return { fromPlan: false, text: 'Zone par défaut, à vérifier.' };
 }
 
 function zoneField(onChange) {
@@ -980,8 +986,6 @@ function fillResultSide(side, result) {
       state.autoDone
         ? 'Calage automatique réussi. Vérifiez sur la carte que le plan tombe au bon endroit.'
         : 'Plan géoréférencé. Vérifiez sur la carte qu’il tombe au bon endroit.'),
-    // Node.append() écrirait « null » en toutes lettres : rien à insérer = liste vide.
-    ...(state.zoneNote ? [el('p', { class: 'note note-info' }, state.zoneNote)] : []),
     el('div', { id: 'place' }, el('p', { class: 'note note-info' }, 'Recherche du lieu correspondant…')),
     ...warnings,
     el('h2', {}, 'Résumé'),
@@ -1065,17 +1069,8 @@ async function checkPlace(result) {
     if (other.inMorocco) found.push({ code: Number(code), label: zone.label, name: other.name });
   }
 
-  // Calage automatique : la zone par défaut n'a pas été choisie par l'utilisateur.
-  // Si une seule autre zone place le plan au Maroc, on la prend sans demander.
-  // Une zone lue sur le plan n'est pas changée en silence : on signale seulement.
-  if (found.length === 1 && state.autoDone && !state.zoneSwitched && !zoneOrigin().fromPlan) {
-    state.zoneSwitched = true;
-    state.zoneNote = `Zone choisie automatiquement : ${found[0].label} (${found[0].name}). `
-      + `Avec ${result.zone}, le plan ${place.sea ? 'tombait en mer' : 'tombait hors du Maroc'}.`;
-    changeZone(found[0].code);
-    return;
-  }
-
+  // La zone est décidée avant le calage : ici, on ne la change jamais d'office
+  // (le plan serait affiché deux fois). On propose seulement les autres zones.
   suggestions.replaceChildren(...(found.length
     ? found.map((zone) => el('button', { class: 'btn btn-small', onclick: () => changeZone(zone.code) },
       `Utiliser ${zone.label} → ${zone.name}`))

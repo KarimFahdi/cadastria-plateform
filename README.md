@@ -114,7 +114,9 @@ Les quatre zones réutilisent les mêmes plages de nombres : les X et Y d'un pla
 2. les noms lus sont cherchés dans un annuaire des localités du Maroc et du Sahara, tiré de [GeoNames](https://www.geonames.org) (licence CC BY 4.0), rangé dans `src/cadastria/data/places_morocco.json.gz` et utilisé sans internet ;
 3. pour chaque zone, la plateforme calcule où tomberait le plan, et garde la zone qui le place à côté de ces lieux (moins de 60 km). Les mauvaises zones tombent à des centaines de kilomètres : pour un plan d'Agadir, la zone 2 le place à une dizaine de kilomètres de la ville, la zone 1 à près de 400 km.
 
-L'écran de vérification et le résultat indiquent d'où vient la zone. Si aucun lieu n'est reconnu, la zone 1 est prise par défaut ; si le plan tombe alors en mer ou hors du Maroc, la page le signale et propose les zones plausibles.
+Si aucun lieu n'est reconnu, la plateforme écarte les zones qui placeraient le plan en mer ou loin de toute localité de l'annuaire (plus de 30 km), et garde la zone 1 si elle reste plausible.
+
+La zone est toujours décidée **avant** le calage : le plan n'est calé et affiché qu'une seule fois, au bon endroit. L'écran de vérification et le résultat indiquent d'où vient la zone. Après l'affichage, la page vérifie encore le lieu auprès d'OpenStreetMap ; en cas de doute, elle propose les autres zones, sans rien changer d'elle-même.
 
 Pour reconstruire l'annuaire à partir d'une version plus récente de GeoNames : télécharger `MA.zip` et `EH.zip` sur https://download.geonames.org/export/dump/, puis lancer `python scripts/build_places.py MA.zip EH.zip`.
 
