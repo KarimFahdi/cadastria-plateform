@@ -15,8 +15,9 @@ const state = {
   solution: null,    // dernier calcul de calage
   autoTried: false,  // le calage automatique a déjà été lancé pour ce plan
   autoDone: false,   // le résultat affiché vient du calage automatique
-  look: 'lines',     // affichage du plan sur la carte : 'lines' (traits seuls) ou 'full' (feuille entière)
-  opacity: 90,       // opacité du plan sur la carte, en pourcentage
+  saved: null,       // saisie qui a donné le résultat affiché, pour « Annuler les corrections »
+  look: 'full',      // affichage du plan sur la carte : 'full' (feuille entière) ou 'lines' (traits seuls)
+  opacity: 70,       // opacité du plan sur la carte, en pourcentage
   base: 'google',    // fond de carte : 'google' (satellite hybride), 'plan' ou 'satellite' (Esri)
   loaded: false,     // les valeurs ont été initialisées depuis l'analyse
   hot: null,         // graduation survolée
@@ -30,24 +31,37 @@ const state = {
 
 /* Fonds de carte du résultat. Le premier est celui par défaut.
    L'adresse Google est celle utilisée dans QGIS (« Google Satellite Hybrid ») ;
-   lyrs=y = photo satellite + routes et noms, hl=fr = noms en français. */
+   lyrs=y = photo satellite + routes et noms, hl=fr = noms en français.
+   « short » est le nom écrit sous la vignette du sélecteur posé sur la carte. */
 const BASE_LAYERS = {
   google: {
-    label: 'Google satellite hybride',
+    label: 'Google satellite hybride (photo, routes et noms)',
+    short: 'Satellite',
     url: 'https://mt{s}.google.com/vt/lyrs=y&hl=fr&x={x}&y={y}&z={z}',
     options: { subdomains: '0123', maxZoom: 22, maxNativeZoom: 20, attribution: 'Imagerie © Google' },
   },
   plan: {
-    label: 'Plan (OpenStreetMap)',
+    label: 'Plan OpenStreetMap',
+    short: 'Plan',
     url: 'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',
     options: { maxZoom: 22, maxNativeZoom: 19, attribution: '© OpenStreetMap' },
   },
   satellite: {
-    label: 'Satellite Esri',
+    label: 'Satellite Esri (photo seule)',
+    short: 'Esri',
     url: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
     options: { maxZoom: 22, maxNativeZoom: 18, attribution: 'Imagerie © Esri' },
   },
 };
+
+const AUTHORS = [
+  ['Karim Fahdi', 'https://www.linkedin.com/in/karim-fahdi-36a38b380'],
+  ['Hamza Zouine', 'https://www.linkedin.com/in/hamza-zouine-383336167'],
+];
+
+const LINKEDIN_ICON = '<svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path fill="#0a66c2" d="M20.45 20.45h-3.56v-5.57c0-1.33-.02-3.04-1.85-3.04-1.85 0-2.13 1.45-2.13 2.94v5.67H9.35V9h3.41v1.56h.05c.48-.9 1.64-1.85 3.37-1.85 3.6 0 4.27 2.37 4.27 5.46v6.28zM5.34 7.43a2.06 2.06 0 1 1 0-4.12 2.06 2.06 0 0 1 0 4.12zM7.12 20.45H3.56V9h3.56v11.45zM22.22 0H1.77C.79 0 0 .77 0 1.73v20.54C0 23.23.79 24 1.77 24h20.45c.98 0 1.78-.77 1.78-1.73V1.73C24 .77 23.2 0 22.22 0z"/></svg>';
+
+const LAYERS_ICON = '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><path d="M12 3 2 8.5 12 14l10-5.5L12 3z"/><path d="m2 13.5 10 5.5 10-5.5"/></svg>';
 
 const ANALYSIS_STEPS = [
   ['render', 'Rendu de la page'],
@@ -182,6 +196,16 @@ function renderHome(message) {
       input,
       el('p', { class: 'muted small', style: 'margin-top:14px' },
         'Aucun plan n’est conservé : chaque plan et ses résultats sont effacés de l’ordinateur dès que vous passez au suivant ou fermez la plateforme.'),
+      el('footer', { class: 'credits' },
+        el('span', { class: 'muted' }, 'Plateforme développée par'),
+        ...AUTHORS.flatMap(([name, url], index) => [
+          index ? el('span', { class: 'muted' }, 'et') : null,
+          el('a', {
+            class: 'author', href: url, target: '_blank', rel: 'noopener noreferrer',
+            title: `Profil LinkedIn de ${name} (nouvel onglet)`,
+          }, el('span', { class: 'author-icon', html: LINKEDIN_ICON }), name),
+        ]),
+      ),
     ),
   );
 }
@@ -211,7 +235,7 @@ async function upload(file) {
 function startJob(job) {
   Object.assign(state, {
     job, values: {}, points: [], mode: 'ticks', solution: null, hot: null,
-    autoTried: false, autoDone: false, loaded: false,
+    autoTried: false, autoDone: false, loaded: false, saved: null,
     epsg: (state.status && state.status.default_epsg) || 26191,
     phase: 'analysis', startedAt: Date.now(),
   });
@@ -350,13 +374,17 @@ function scheduleCheck(delay = 350) {
 
 async function runCheck() {
   if (!state.job) return;
+  let solution;
   try {
-    state.solution = await api(`/api/jobs/${state.job.id}/check`, {
+    solution = await api(`/api/jobs/${state.job.id}/check`, {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload()),
     });
   } catch (error) {
-    state.solution = { ok: false, reason: 'exception', message: error.message, warnings: [] };
+    solution = { ok: false, reason: 'exception', message: error.message, warnings: [] };
   }
+  // Réponse arrivée après avoir quitté l'écran de vérification (corrections annulées…).
+  if (!state.viewer) return;
+  state.solution = solution;
   updateReviewStatus();
   if (state.viewer) state.viewer.draw();
 }
@@ -426,9 +454,18 @@ function renderReview() {
   const side = el('div', { class: 'side', id: 'side' });
   app.replaceChildren(el('div', { class: 'work' }, state.viewer.root, side));
 
+  // Venu d'un résultat (« Corriger les nombres », ou changement de zone qui a
+  // échoué) : on peut y revenir tel quel, sans rien recalculer.
+  const canCancel = Boolean(state.saved && job.result);
+
   side.append(
+    ...(canCancel
+      ? [el('button', { class: 'btn-link back-link', onclick: cancelCorrections }, '← Retour au résultat, sans rien changer')]
+      : []),
     el('h1', {}, job.name),
-    el('div', { class: 'muted small' }, 'Vérification avant géoréférencement'),
+    el('div', { class: 'muted small' }, canCancel
+      ? 'Correction : le résultat actuel est gardé tant que vous ne relancez pas le géoréférencement.'
+      : 'Vérification avant géoréférencement'),
     el('div', { id: 'notes', style: 'margin-top:12px' }),
     el('div', { class: 'seg' },
       el('button', { id: 'seg-ticks', onclick: () => setMode('ticks') }, 'Graduations'),
@@ -437,7 +474,9 @@ function renderReview() {
     el('div', { id: 'mode-body' }),
     zoneField((code) => { state.epsg = code; }),
     el('div', { class: 'actions' },
-      el('button', { class: 'btn btn-primary', id: 'go', onclick: georeference }, 'Géoréférencer'),
+      el('button', { class: 'btn btn-primary', id: 'go', onclick: georeference },
+        canCancel ? 'Refaire le géoréférencement' : 'Géoréférencer'),
+      canCancel ? el('button', { class: 'btn', onclick: cancelCorrections }, 'Annuler les corrections') : null,
       el('button', { class: 'btn', onclick: () => renderHome() }, 'Nouveau plan'),
     ),
   );
@@ -825,21 +864,19 @@ function renderResult() {
   const job = state.job;
   const result = job.result;
   state.epsg = result.epsg;
+  state.saved = null;
 
   const mapNode = el('div', { id: 'map' });
   const opacity = el('input', { type: 'range', min: '0', max: '100', value: String(state.opacity) });
+  const opacityValue = el('span', { class: 'range-value' }, `${state.opacity} %`);
   const light = el('input', { type: 'checkbox' });
 
-  // Fonds de carte proposés ; Google satellite hybride (photo + noms) par défaut.
+  // Fond de carte : Google satellite hybride (photo + noms) par défaut ; le
+  // choix se fait sur la carte elle-même (voir baseSwitcher).
   if (!BASE_LAYERS[state.base]) state.base = 'google';
-  const baseInputs = {};
-  const baseChoices = Object.entries(BASE_LAYERS).map(([code, base]) => {
-    baseInputs[code] = el('input', { type: 'radio', name: 'base', checked: code === state.base });
-    return el('label', {}, baseInputs[code], base.label);
-  });
 
-  // Deux façons de voir le plan : ses traits seuls (papier transparent) ou la
-  // feuille telle qu'elle a été scannée, papier blanc compris.
+  // Deux façons de voir le plan : la feuille telle qu'elle a été scannée,
+  // papier blanc compris (par défaut), ou ses traits seuls (papier transparent).
   // Pour un plan géoréférencé avant l'ajout de cet affichage, le fichier
   // n'existe pas encore : le serveur le fabrique à la première demande.
   const fullName = result.files.overlay_full || `overlay_full_epsg${result.epsg}.png`;
@@ -851,16 +888,14 @@ function renderResult() {
 
   const bar = el('div', { class: 'map-bar' },
     el('span', { class: 'map-group' },
-      el('span', { class: 'muted' }, 'Fond de carte :'),
-      ...baseChoices,
-    ),
-    el('label', {}, 'Opacité du plan', opacity),
-    el('label', {}, light, 'Encre claire'),
-    el('span', { class: 'map-group' },
       el('span', { class: 'muted' }, 'Plan cadastral :'),
-      el('label', {}, lookLines, 'Traits seuls'),
       el('label', {}, lookFull, 'Plan complet, noir et blanc'),
+      el('label', {}, lookLines, 'Traits seuls'),
       lookNote,
+    ),
+    el('span', { class: 'map-group' },
+      el('label', {}, 'Opacité', opacity, opacityValue),
+      el('label', {}, light, 'Encre claire'),
     ),
   );
 
@@ -883,12 +918,14 @@ function renderResult() {
       bounds, { opacity: state.opacity / 100, interactive: false }).addTo(map);
     if (showFull && !result.files.overlay_full) lookNote.textContent = 'préparation…';
     L.rectangle(bounds, { color: '#dc2626', weight: 1, fill: false, dashArray: '4 4' }).addTo(map);
-    L.control.scale({ imperial: false }).addTo(map);
+    L.control.scale({ imperial: false, position: 'bottomright' }).addTo(map);
     map.fitBounds(bounds, { padding: [30, 30] });
+    baseSwitcher(map, tiles);
     state.map = map;
 
     opacity.addEventListener('input', () => {
       state.opacity = Number(opacity.value);
+      opacityValue.textContent = `${state.opacity} %`;
       layer.setOpacity(state.opacity / 100);
     });
     light.addEventListener('change', () => layer.getElement().classList.toggle('ink-light', light.checked));
@@ -915,17 +952,87 @@ function renderResult() {
       applyLook();
       lookNote.textContent = 'Plan complet indisponible pour ce plan.';
     });
-    for (const [code, input] of Object.entries(baseInputs)) {
-      input.addEventListener('change', () => {
-        if (!input.checked || code === state.base) return;
-        map.removeLayer(tiles[state.base]);
-        state.base = code;
-        tiles[code].addTo(map);   // les fonds restent sous le plan (couche de tuiles)
-      });
-    }
   }
 
   checkPlace(result);
+}
+
+/* Sélecteur de fond de carte posé sur la carte, comme dans Google Maps : la
+   vignette en bas à gauche montre le fond vers lequel basculer d'un clic ;
+   au survol (ou au clavier), tous les fonds s'affichent à côté. Les vignettes
+   montrent l'endroit affiché, avec un peu plus de recul. */
+function baseSwitcher(map, tiles) {
+  const MAIN = 72;     // côté de la grande vignette, en pixels
+  const OPTION = 56;   // côté des petites vignettes
+
+  // Le fond proposé d'un clic : le plan depuis une photo, la photo depuis le plan.
+  const other = () => (state.base === 'plan' ? 'google' : 'plan');
+
+  // Tuiles du fond `code` autour du centre de la carte, deux niveaux de zoom
+  // plus loin, réduites de moitié pour tenir dans une vignette de `size` pixels.
+  function thumb(code, size) {
+    const base = BASE_LAYERS[code];
+    const zoom = Math.max(2, Math.min(base.options.maxNativeZoom || 18, Math.round(map.getZoom()) - 2));
+    const centre = map.project(map.getCenter(), zoom);
+    const left = centre.x - size;
+    const top = centre.y - size;
+    const subdomain = (base.options.subdomains || 'abc')[0];
+    const images = [];
+    for (let x = Math.floor(left / 256); x <= Math.floor((centre.x + size - 1) / 256); x += 1) {
+      for (let y = Math.floor(top / 256); y <= Math.floor((centre.y + size - 1) / 256); y += 1) {
+        images.push(el('img', {
+          src: L.Util.template(base.url, { s: subdomain, x, y, z: zoom }),
+          alt: '', draggable: 'false',
+          style: `left:${(x * 256 - left) / 2}px;top:${(y * 256 - top) / 2}px`,
+        }));
+      }
+    }
+    return el('span', { class: 'basemap-thumb', style: `width:${size}px;height:${size}px` }, images);
+  }
+
+  const main = el('button', { type: 'button', class: 'basemap-main' });
+  const list = el('div', { class: 'basemap-list', role: 'group', 'aria-label': 'Fond de carte' });
+  const root = el('div', { class: 'basemaps' }, main, list);
+
+  function fillMain() {
+    const next = other();
+    main.title = `Fond de carte : passer à ${BASE_LAYERS[next].label}`;
+    main.setAttribute('aria-label', main.title);
+    main.replaceChildren(
+      thumb(next, MAIN),
+      el('span', { class: 'basemap-name' }, el('span', { html: LAYERS_ICON }), BASE_LAYERS[next].short),
+    );
+  }
+
+  function fillList() {
+    list.replaceChildren(...Object.entries(BASE_LAYERS).map(([code, base]) => el('button', {
+      type: 'button', class: code === state.base ? 'basemap-option on' : 'basemap-option',
+      title: base.label, 'aria-pressed': String(code === state.base), onclick: () => choose(code),
+    }, thumb(code, OPTION), el('span', {}, base.short))));
+  }
+
+  function choose(code) {
+    if (code === state.base) return;
+    map.removeLayer(tiles[state.base]);
+    state.base = code;
+    tiles[code].addTo(map);   // les fonds restent sous le plan (couche de tuiles)
+    fillMain();
+    fillList();
+  }
+
+  main.addEventListener('click', () => choose(other()));
+  // Les petites vignettes ne sont préparées (et leurs tuiles chargées) qu'au
+  // moment de les montrer.
+  root.addEventListener('mouseenter', fillList);
+  root.addEventListener('focusin', (event) => { if (!list.contains(event.target)) fillList(); });
+  map.on('moveend', fillMain);
+  fillMain();
+
+  L.DomEvent.disableClickPropagation(root);
+  L.DomEvent.disableScrollPropagation(root);
+  const control = L.control({ position: 'bottomleft' });
+  control.onAdd = () => root;
+  control.addTo(map);
 }
 
 function fillResultSide(side, result) {
@@ -1001,14 +1108,38 @@ function fillResultSide(side, result) {
     ),
     zoneField((code) => changeZone(code)),
     el('div', { class: 'actions' },
-      el('button', { class: 'btn', onclick: () => { state.autoDone = false; renderReview(); } }, 'Corriger les nombres'),
+      el('button', {
+        class: 'btn', onclick: () => { rememberResult(); state.autoDone = false; renderReview(); },
+      }, 'Corriger les nombres'),
       el('button', { class: 'btn', onclick: () => renderHome() }, 'Nouveau plan'),
     ),
   );
 }
 
+/* Garde ce qui a donné le résultat affiché, avant d'aller le corriger :
+   « Annuler les corrections » y revient sans rien recalculer. */
+function rememberResult() {
+  state.saved = {
+    values: { ...state.values },
+    points: state.points.map((point) => ({ ...point })),
+    mode: state.mode,
+    epsg: state.epsg,
+    solution: state.solution,
+    autoDone: state.autoDone,
+  };
+}
+
+function cancelCorrections() {
+  if (!state.saved || !state.job.result) return;
+  clearTimeout(state.checkTimer);
+  Object.assign(state, state.saved);
+  state.job.georef_error = null;   // échec éventuel d'une tentative abandonnée
+  renderResult();
+}
+
 function changeZone(code) {
   if (code === state.epsg) return;
+  rememberResult();   // si le calage dans l'autre zone échoue, on peut revenir à celui-ci
   state.epsg = code;
   georeference();
 }

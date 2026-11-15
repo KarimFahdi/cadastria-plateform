@@ -15,6 +15,8 @@ La plateforme tourne sur votre ordinateur. Elle s'utilise dans le navigateur, ma
 5. Attendre qu'en haut à droite de la page s'affiche **« Lecture des nombres : prête »** (une vingtaine de secondes).
 6. Glisser un plan (PDF, PNG, JPG ou TIFF) dans le grand cadre, ou cliquer dessus pour choisir le fichier.
 
+Le tout premier double-clic installe d'abord ce qu'il faut (plusieurs minutes, voir « Première installation » plus bas) ; ensuite, la plateforme démarre en quelques secondes.
+
 **Pour arrêter** : fermer la fenêtre noire. La page du navigateur ne répond plus ensuite, c'est normal.
 
 **Page fermée par erreur** (fenêtre noire toujours ouverte) : rouvrir http://127.0.0.1:8000 dans le navigateur.
@@ -25,23 +27,22 @@ La plateforme tourne sur votre ordinateur. Elle s'utilise dans le navigateur, ma
 
 Ouvrir un terminal dans le dossier du projet (dans l'Explorateur : clic droit dans le dossier → « Ouvrir dans le Terminal »), puis :
 
-```bash
-python scripts/run_platform.py --open
+```powershell
+.\lancer_cadastria.bat
 ```
 
 `Ctrl+C` arrête la plateforme. Options utiles :
 
-- `--port 8010` : utiliser un autre port si le 8000 est pris ;
-- `--no-reader` : démarrer sans la lecture automatique des nombres (démarrage plus rapide, nombres saisis à la main) ;
-- sans `--open`, ouvrir soi-même http://127.0.0.1:8000.
+- `--port 8010` : utiliser un autre port si le 8000 est pris, par exemple `.\lancer_cadastria.bat --port 8010` ;
+- `--no-reader` : démarrer sans la lecture automatique des nombres (démarrage plus rapide, nombres saisis à la main).
 
-Le fichier `lancer_cadastria.bat` accepte les mêmes options quand on le lance depuis un terminal, par exemple `lancer_cadastria.bat --port 8010`.
+Une fois l'installation faite, on peut aussi lancer directement le Python du projet : `.venv\Scripts\python scripts\run_platform.py --open` (mêmes options ; sans `--open`, ouvrir soi-même http://127.0.0.1:8000).
 
 ### Première installation sur un autre ordinateur (Windows)
 
 À faire une seule fois par ordinateur.
 
-1. **Installer Python 3.13 (64 bits)** depuis https://www.python.org/downloads/. Pendant l'installation, cocher **« Add python.exe to PATH »**.
+1. **Installer Python 3.13 (64 bits)** depuis https://www.python.org/downloads/windows/ : choisir une version 3.13, « Windows installer (64-bit) ». Pendant l'installation, cocher **« Add python.exe to PATH »**. Le lanceur demande exactement Python 3.13, la version avec laquelle toutes les bibliothèques ont été testées ; elle peut cohabiter avec une autre version de Python.
 2. **Récupérer le code.** Le dépôt GitHub est privé : il faut y avoir accès. Soit avec Git :
 
    ```bash
@@ -49,16 +50,13 @@ Le fichier `lancer_cadastria.bat` accepte les mêmes options quand on le lance d
    ```
 
    soit sur la page GitHub du dépôt : bouton « Code » → « Download ZIP », puis décompresser.
-3. **Installer les dépendances.** Ouvrir un terminal dans le dossier du projet, puis :
 
-   ```bash
-   python -m pip install -r requirements.txt
-   ```
+   Placer le dossier à un endroit dont le chemin est court, par exemple `C:\Users\<nom>\cadastria` : le chemin du dossier du projet doit faire **90 caractères au plus**, car certaines bibliothèques rangent leurs fichiers très profondément et Windows refuse les chemins de plus de 260 caractères. Éviter aussi un dossier synchronisé par OneDrive, qui enverrait dans le cloud tout le dossier `.venv` (voir ci-dessous).
+3. **Double-cliquer sur `lancer_cadastria.bat`, avec internet.** Le premier lancement prépare tout seul le dossier `.venv` du projet : un Python à part, avec les bibliothèques de `requirements.txt` (environ 1,3 Go, plusieurs minutes). La plateforme démarre ensuite, et PaddleOCR télécharge ses deux modèles de lecture (quelques dizaines de Mo) dans le dossier `.paddlex` de l'utilisateur.
 
-   Comptez plusieurs minutes : le téléchargement est volumineux (PaddlePaddle, OpenCV…).
-4. **Premier lancement, avec internet** : double-cliquer sur `lancer_cadastria.bat`. La première fois, PaddleOCR télécharge ses deux modèles de lecture (quelques dizaines de Mo) dans le dossier `.paddlex` de l'utilisateur. Ensuite, la lecture des nombres fonctionne sans internet.
+Les lancements suivants démarrent directement, et la lecture des nombres fonctionne sans internet.
 
-Les versions de `requirements.txt` existent toutes pour Windows 64 bits avec Python 3.13 ; les autres combinaisons n'ont pas été testées.
+Le dossier `.venv` est propre à chaque ordinateur : il n'est pas versionné et ne touche pas aux autres installations de Python. Pour tout réinstaller : supprimer le dossier `.venv`, puis relancer.
 
 ### Mettre à jour
 
@@ -68,15 +66,17 @@ Si le code a été récupéré avec Git, dans un terminal ouvert dans le dossier
 git pull
 ```
 
-puis relancer la plateforme.
+puis relancer la plateforme. Si la mise à jour change `requirements.txt`, le lanceur installe de lui-même ce qui manque.
 
 ### En cas de problème
 
 | Ce que vous voyez | Que faire |
 |---|---|
-| « Python est introuvable » dans la fenêtre noire | Installer Python 3.13 en cochant « Add python.exe to PATH », puis relancer. |
-| « Le port 8000 est déjà utilisé » | La plateforme tourne sans doute déjà : ouvrir http://127.0.0.1:8000. Sinon, depuis un terminal : `lancer_cadastria.bat --port 8010`. |
-| « Lecture des nombres : indisponible » en haut à droite | PaddleOCR n'a pas pu démarrer : les nombres se saisissent à la main. Vérifier l'installation des dépendances, et qu'internet est disponible au tout premier lancement. |
+| « CadastrIA a besoin de Python 3.13 en version 64 bits » | Installer Python 3.13 (64 bits) en cochant « Add python.exe to PATH », puis relancer. |
+| « Le chemin du dossier du projet est trop long pour Windows » | Déplacer le dossier du projet plus près de la racine, par exemple `C:\Users\<nom>\cadastria`, puis relancer. |
+| « L'installation des bibliothèques n'a pas abouti » | Vérifier la connexion internet et la place libre sur le disque (environ 3 Go), puis relancer : l'installation reprend où elle s'était arrêtée. Si l'erreur revient, supprimer le dossier `.venv` et relancer. |
+| « Le port 8000 est déjà utilisé » | La plateforme tourne sans doute déjà : ouvrir http://127.0.0.1:8000. Sinon, depuis un terminal : `.\lancer_cadastria.bat --port 8010`. |
+| « Lecture des nombres : indisponible » en haut à droite | PaddleOCR n'a pas pu démarrer : les nombres se saisissent à la main. Internet est nécessaire au tout premier lancement, pour télécharger les modèles. Supprimer le dossier `.venv` puis relancer réinstalle tout. |
 | La carte reste vide ou grise | La carte et ses fonds demandent internet. Les fichiers (GeoTIFF, points de calage) restent téléchargeables. |
 | Un message d'erreur, puis « La plateforme ne s'est pas lancee » | Lire le message au-dessus dans la fenêtre noire ; il indique en général le paquet manquant ou le port en cause. |
 
@@ -90,8 +90,9 @@ puis relancer la plateforme.
    - La précision est contrôlée sur ces croisillons : chacun est retiré à tour de rôle, le calage est refait sans lui, et l'écart à sa position est mesuré. Le résultat affiche cet écart (« Contrôle sur les croisillons »).
 3. **Vérification** : chaque graduation est montrée avec son extrait du plan et son nombre, modifiable. Si le cadre ou les graduations ne sont pas trouvés, on place des points à la main sur le plan et on saisit leurs coordonnées.
 4. **Résultat** : le plan superposé à la carte, le lieu trouvé (pour repérer une mauvaise zone Lambert), et les téléchargements.
-   - Fond de carte : **Google satellite hybride** (photo + routes et noms) par défaut, ou plan OpenStreetMap, ou satellite Esri.
-   - Plan cadastral : en traits seuls (papier transparent) ou en entier, noir et blanc comme sur la feuille ; un curseur règle son opacité dans les deux cas.
+   - Plan cadastral : par défaut le **plan complet**, noir et blanc comme sur la feuille, à 70 % d'opacité ; ou ses traits seuls (papier transparent). Le curseur règle l'opacité dans les deux cas.
+   - Fond de carte : la vignette en bas à gauche de la carte, comme dans Google Maps. Un clic bascule entre photo satellite et plan ; au survol, les trois fonds sont proposés : **Google satellite hybride** (photo + routes et noms, par défaut), plan OpenStreetMap, satellite Esri.
+   - « Corriger les nombres » rouvre l'écran de vérification. Tant que le géoréférencement n'est pas relancé, « Annuler les corrections » (ou « Retour au résultat » en haut) revient au résultat sans rien changer.
 
 **Aucun plan n'est conservé.** Un plan et tous ses fichiers sont effacés de l'ordinateur dès que vous cliquez sur « Nouveau plan » (ou sur le nom CadastrIA en haut à gauche), et ceux restés ouverts sont effacés au lancement suivant de la plateforme. Téléchargez donc le GeoTIFF et les points de calage avant de passer au plan suivant.
 
@@ -133,7 +134,8 @@ Le fond Google utilise la même adresse que la couche « Google Satellite Hybrid
 
 ### Code
 
-- `lancer_cadastria.bat` : lanceur Windows (double-clic).
+- `lancer_cadastria.bat` : lanceur Windows (double-clic) ; prépare le dossier `.venv` au premier lancement.
+- `scripts/check_folder.py` : vérifications du lanceur avant l'installation (longueur du chemin, place libre).
 - `scripts/run_platform.py` : démarrage de la plateforme en ligne de commande.
 - `src/cadastria/georef_axes.py` : calage par axe et par points manuels.
 - `src/cadastria/georef_crosses.py` : recherche des croisillons imprimés, affinage et contrôle du calage.

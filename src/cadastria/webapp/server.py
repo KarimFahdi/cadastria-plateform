@@ -459,7 +459,7 @@ def run(root: Path, host: str = "127.0.0.1", port: int = 8000, use_reader: bool 
     # Windows lets two programs listen on the same port, so ask first.
     if port_in_use(host, port):
         print(f"Le port {port} est déjà utilisé : la plateforme tourne peut-être déjà, essayez {url}.")
-        print(f"Sinon, relancez avec un autre port : python scripts/run_platform.py --port {port + 10}")
+        print(f"Sinon, relancez avec un autre port, depuis un terminal : lancer_cadastria.bat --port {port + 10}")
         return 1
 
     try:
